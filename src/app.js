@@ -18,7 +18,7 @@ function show(name, focus) {
     if (on && focus) $(`tab-${t}`).focus();
   }
   if (name !== 'scan') stopCamera();
-  history.replaceState(null, '', name === 'scan' ? '#scan' : '#make');
+  history.replaceState(null, '', location.href.split('#')[0] + (name === 'scan' ? '#scan-sheets' : ''));
 }
 for (const t of tabs) {
   $(`tab-${t}`).onclick = () => show(t);
@@ -209,7 +209,7 @@ function drawSlices() {
     }
     return el('div', { className: 'mini' }, grid, el('span', { textContent: `Sheet ${p + 1}` }));
   }));
-  updateProgress(); drawResult();
+  lastSheet = -1; updateProgress(); drawResult();
 }
 function updateProgress() {
   const s = current; $('progress').hidden = !s;
@@ -228,6 +228,32 @@ function updateProgress() {
     if (got < n) left.push(p + 1);
   });
   $('need').textContent = s.output ? '' : `Backup ${s.id}. ${s.K - have} more to go; any unscanned code on ${left.length === 1 ? 'sheet' : 'sheets'} ${left.slice(0, 8).join(', ')}${left.length > 8 ? '...' : ''} can help.`;
+}
+// Keep the sheet being scanned in view, moving only the row of sheets and never the page
+let lastSheet = -1;
+function reveal(sheet) {
+  const box = $('slices'), m = box.children[sheet];
+  if (!m) return;
+  lastSheet = sheet;
+  box.querySelector('.now')?.classList.remove('now'); m.classList.add('now');
+  const a = box.getBoundingClientRect(), b = m.getBoundingClientRect();
+  const move = (lo, hi, min, max) => (lo < min || hi > max ? (lo + hi - min - max) / 2 : 0);
+  const left = move(b.left, b.right, a.left, a.right), top = move(b.top, b.bottom, a.top, a.bottom);
+  if (left || top) box.scrollBy({ left, top, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+// hits: Hardcopy codes in this frame. New codes win; otherwise follow the sheet most of them are on.
+let seenTimer;
+function follow(hits) {
+  const fresh = hits.filter((h) => h.fresh), use = (fresh.length ? fresh : hits).filter((h) => h.key === current?.key);
+  if (!use.length) return;
+  const per = current.cols * current.rows, tally = new Map();
+  for (const h of use) { const p = Math.floor(h.index / per); tally.set(p, (tally.get(p) ?? 0) + 1); }
+  const sheet = [...tally].sort((a, b) => b[1] - a[1])[0][0];
+  if (fresh.length || sheet !== lastSheet) reveal(sheet);
+  if (!fresh.length && $('seen').classList.contains('new') && !$('seen').hidden) return; // let the good news stay a moment
+  $('seen').textContent = fresh.length ? `Sheet ${sheet + 1}: ${tally.get(sheet)} new` : `Sheet ${sheet + 1}: already scanned`;
+  $('seen').classList.toggle('new', fresh.length > 0); $('seen').hidden = false;
+  clearTimeout(seenTimer); seenTimer = setTimeout(() => { $('seen').hidden = true; }, 1200);
 }
 function finish(s) {
   try { s.output = s.rebuild(); }
@@ -292,7 +318,7 @@ function tick() {
 }
 function stopCamera() {
   session++; stream?.getTracks().forEach((t) => t.stop()); stream = null;
-  $('video').srcObject = null; $('idle').hidden = false; $('tools').hidden = true;
+  $('video').srcObject = null; $('seen').hidden = true; $('scan').classList.remove('live'); $('idle').hidden = false; $('tools').hidden = true;
   $('overlay').getContext('2d').clearRect(0, 0, 1e5, 1e5);
   lock?.release().catch(() => {}); lock = null;
 }
@@ -320,7 +346,8 @@ async function startCamera(deviceId) {
   track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
   video.srcObject = stream; await video.play().catch(() => {});
   if (me !== session) return;
-  $('idle').hidden = true; $('tools').hidden = false;
+  $('idle').hidden = true; $('tools').hidden = false; $('scan').classList.add('live');
+  if ($('cam').getBoundingClientRect().bottom + 270 > innerHeight) $('cam').scrollIntoView({ block: 'start' });
   const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
   $('device').replaceChildren(...cams.map((d, i) => el('option', { value: d.deviceId, textContent: d.label || `Camera ${i + 1}` })));
   $('device').value = track.getSettings().deviceId; $('device').hidden = cams.length < 2;
@@ -339,12 +366,13 @@ async function loop(me) {
     gg.drawImage(video, 0, 0);
     const { found } = await decode(gg.getImageData(0, 0, w, h), false);
     if (me !== session) return;
-    let fresh = false; const now = performance.now();
+    let fresh = false; const now = performance.now(), hits = [];
     g.clearRect(0, 0, w, h);
     for (const { text, p } of found) {
       const r = accept(text);
       if (me !== session) return; // that code finished the backup
       if (r === 'new') { fresh = true; flash.set(text, now); }
+      if (r) { const { key, index } = C.parseCode(text); hits.push({ key, index, fresh: r === 'new' }); }
       g.beginPath();
       [p.topLeft, p.topRight, p.bottomRight, p.bottomLeft].forEach((q, i) => (i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y)));
       g.closePath();
@@ -353,6 +381,7 @@ async function loop(me) {
     }
     if (found.length && found.every((f) => !C.parseCode(f.text))) $('scan-note').textContent = 'That QR code is not from a Hardcopy sheet.';
     else if (found.length) $('scan-note').textContent = '';
+    follow(hits);
     if (fresh) tick();
     await new Promise((r) => requestAnimationFrame(r));
   }
@@ -383,7 +412,9 @@ async function readPhotos(list) {
         for (const r of (await decode(g.getImageData(0, 0, c.width, c.height), true)).found) hits.add(r.text);
       }
       let any = false;
-      for (const t of hits) { const r = accept(t); if (r) any = true; if (r === 'new') fresh++; else if (r) seen++; }
+      let last;
+      for (const t of hits) { const r = accept(t); if (r) any = true; if (r === 'new') { fresh++; last = C.parseCode(t); } else if (r) seen++; }
+      if (last && !current.output) reveal(Math.floor(last.index / (last.cols * last.rows)));
       if (!any) empty.push(f.name);
     } catch { empty.push(f.name); }
   }
@@ -395,19 +426,18 @@ async function readPhotos(list) {
 if (document.querySelector('link[rel=manifest]') && 'serviceWorker' in navigator) {
   const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-  const note = (t) => { $('install').hidden = false; $('install-note').textContent = t; };
+  const note = (t) => { $('note').textContent = `${t} Nothing is uploaded, and sheets are not encrypted.`; };
   let ask;
   addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ask = e; $('install-go').hidden = false; });
   addEventListener('appinstalled', () => { $('install-go').hidden = true; });
   $('install-go').onclick = async () => { $('install-go').hidden = true; await ask?.prompt(); };
-  note('Saving the app on this device...');
-  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
+    navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
     navigator.storage?.persist?.().catch(() => {});
-    note(installed ? 'Saved on this device. Ready to use offline.'
-      : ios ? 'Works offline now. To keep it for good, tap Share, then Add to Home Screen, and open it from there once while online.'
-        : 'Works offline now. Install it, or add it to your home screen, to keep it for good.');
+    note(installed ? 'Installed and ready to use offline.'
+      : ios ? 'Works offline now. To keep it, tap Share, then Add to Home Screen, and open it there once while online.'
+        : 'Works offline now. Install it, or add it to your home screen, to keep it.');
   }).catch(() => note('This browser could not save the app for offline use. Reload to try again, and avoid private browsing.'));
 }
 
-show(location.hash === '#scan' ? 'scan' : 'make');
+show(location.hash.startsWith('#scan') ? 'scan' : 'make');
 estimate();

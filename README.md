@@ -1,10 +1,10 @@
-# Hardcopy
+# <img src="src/logo.svg" alt="" height="32"> Hardcopy
 
 Backup and restore data using printable sheets of QR codes. Are you digital disruption ready?
 
 Store text, files and folders on paper as QR codes, and scan them back. Everything happens in the browser: nothing is uploaded, and it works offline.
 
-This is a prototype. After printing, scan your sheets once to check them before you rely on them.
+After printing, scan your sheets once to check them before you rely on them.
 
 ## Use it
 

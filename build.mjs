@@ -8,7 +8,10 @@ const app = (await build({ ...common, entryPoints: ['src/app.js'], plugins: [{ n
   b.onResolve({ filter: /^worker-source$/ }, () => ({ path: 'w', namespace: 'w' }));
   b.onLoad({ filter: /.*/, namespace: 'w' }, () => ({ contents: worker, loader: 'text' }));
 } }] })).outputFiles[0].text;
+const logo = readFileSync('src/logo.svg', 'utf8').trim();
 const html = readFileSync('src/template.html', 'utf8')
+  .replace('/*ICON*/', () => `data:image/svg+xml,${encodeURIComponent(logo)}`)
+  .replace('<!--LOGO-->', () => logo.replace('<svg ', '<svg class="logo" aria-hidden="true" '))
   .replace('/*CSS*/', () => readFileSync('src/style.css', 'utf8'))
   .replace('<script>/*JS*/', () => `<!-- Hardcopy. License: GNU AGPL v3. Source: https://github.com/bchah/hardcopy -->\n<!-- Includes qrcode-generator (MIT, Kazuhiko Arase), fflate (MIT, Arjun Barrett), zxing-wasm (MIT, Ze-Zheng Wu) and zxing-cpp (Apache-2.0) -->\n<script>${app.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--')}`);
 writeFileSync('hardcopy.html', html);
@@ -17,7 +20,7 @@ writeFileSync('hardcopy.html', html);
 const page = html
   .replace("worker-src blob:", "worker-src blob: 'self'; manifest-src 'self'")
   .replace("img-src blob: data:", "img-src 'self' blob: data:")
-  .replace('<!--SITE-->', '<link rel="manifest" href="manifest.webmanifest">\n<link rel="apple-touch-icon" href="icon-180.png">\n<meta name="theme-color" content="#d5dcdd">');
+  .replace('<!--SITE-->', '<link rel="manifest" href="manifest.webmanifest">\n<link rel="apple-touch-icon" href="icon-180.png">\n<meta name="theme-color" media="(prefers-color-scheme: light)" content="#d3ddec">\n<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161f2e">');
 mkdirSync('site', { recursive: true });
 const hash = createHash('sha256').update(page);
 writeFileSync('site/index.html', page);

@@ -6,12 +6,12 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>Hardcopy</title>
 <!--SITE-->
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23172226'/%3E%3Cpath d='M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3z' fill='%23f2ea3a'/%3E%3C/svg%3E">
+<link rel="icon" href="/*ICON*/">
 <style>/*CSS*/</style>
 </head>
 <body>
 <header class="top">
-  <h1>Hardcopy</h1>
+  <h1><!--LOGO-->Hardcopy</h1>
   <nav role="tablist" aria-label="Mode">
     <button role="tab" id="tab-make" aria-controls="make" aria-selected="true">Make sheets</button>
     <button role="tab" id="tab-scan" aria-controls="scan" aria-selected="false" tabindex="-1">Scan sheets</button>
@@ -85,6 +85,7 @@
 <section id="scan" role="tabpanel" aria-labelledby="tab-scan" hidden>
   <div class="cam" id="cam">
     <video id="video" playsinline muted></video><canvas id="overlay" aria-hidden="true"></canvas>
+    <p class="seen" id="seen" aria-hidden="true" hidden></p>
     <div class="cam-idle" id="idle">
       <p>Point the camera at a sheet and move slowly across it. Any order works.</p>
       <div class="row"><button type="button" id="start" class="primary">Start camera</button><button type="button" id="photos">Add photos of sheets</button></div>
@@ -110,9 +111,7 @@
   <div id="result" tabindex="-1" hidden></div>
 </section>
 </main>
-<footer>
-<div id="install" class="install" hidden><p id="install-note" aria-live="polite"></p><button type="button" id="install-go" hidden>Install app</button></div>
-Everything happens in this page. Nothing is uploaded, and it works offline. Sheets are not encrypted.</footer>
+<footer><p id="note" aria-live="polite">Works offline. Nothing is uploaded, and sheets are not encrypted.</p><button type="button" id="install-go" hidden>Install app</button></footer>
 <script>/*JS*/</script>
 </body>
 </html>
