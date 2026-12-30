@@ -11,7 +11,9 @@ After printing, scan your sheets once to check them before you rely on them.
 - **Phone:** open the hosted site, then add it to your home screen. Open it once from there while online. After that it works offline.
 - **Computer:** download [hardcopy.html](hardcopy.html) and open it in a browser. Keep a copy on a USB stick with your sheets.
 
-Sheets hold about 7.5 KB each at the default size, before spare codes. **They are not encrypted:** anyone holding them can read them.
+Sheets hold about 11 KB each at the default size, before spare codes.
+
+**Passwords:** without one, anyone holding the sheets can read them. With one, everything is encrypted, including file names, using AES-256-GCM with a key made by Argon2id. Those are symmetric methods, which quantum computers are not expected to break, so the password is the weak point: use a long one, and keep it apart from the sheets. There is no reset.
 
 ## How it works
 

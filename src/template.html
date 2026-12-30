@@ -68,6 +68,15 @@
         <label for="title">Title printed on each sheet</label>
         <input id="title" type="text" maxlength="80" autocomplete="off">
       </div>
+      <div class="field wide">
+        <label for="pass">Password (optional)</label>
+        <div class="row pass"><input id="pass" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off"><button type="button" id="pass-show" aria-pressed="false">Show</button><button type="button" id="pass-new">Suggest one</button></div>
+        <div id="pass-more" hidden>
+          <label for="pass2">Type it again</label>
+          <input id="pass2" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off">
+          <p class="hint" id="pass-hint"></p>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -75,6 +84,7 @@
     <div class="stack" id="stack"><canvas id="preview" role="img" aria-label="Preview of the first sheet"></canvas><p id="blank">Your first sheet will appear here</p></div>
     <p class="big" id="est" aria-live="polite"></p>
     <p class="hint" id="est-more"></p>
+    <p class="warn" id="warn" role="status" hidden></p>
     <button type="button" id="go" class="primary" disabled>Make PDF</button>
     <progress id="bar" max="1" value="0" hidden aria-label="Making PDF"></progress>
     <div id="made" class="row" hidden><a id="save" class="primary">Save PDF</a><a id="view" target="_blank" rel="noopener">Open to print</a></div>
@@ -111,7 +121,7 @@
   <div id="result" tabindex="-1" hidden></div>
 </section>
 </main>
-<footer><p id="note" aria-live="polite">Works offline. Nothing is uploaded, and sheets are not encrypted.</p><button type="button" id="install-go" hidden>Install app</button></footer>
+<footer><p id="note" aria-live="polite">Works offline. Nothing is uploaded.</p><button type="button" id="install-go" hidden>Install app</button></footer>
 <script>/*JS*/</script>
 </body>
 </html>

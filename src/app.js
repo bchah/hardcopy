@@ -1,13 +1,27 @@
 import { zipSync } from 'fflate';
 import * as C from './core.js';
 import { PAPERS, DENSITIES, shardMax, sheetOps, guideOps, drawPage, Pdf } from './sheets.js';
-import workerSource from 'worker-source';
+import { LOCK_OVERHEAD } from './lock.js';
+import scanSource from 'worker:scan';
+import jobSource from 'worker:jobs';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const pause = () => new Promise((r) => setTimeout(r));
 const fmt = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? `${(n / 1e3).toFixed(1)} KB` : `${(n / 1e6).toFixed(1)} MB`);
 const count = (n, w) => `${n.toLocaleString('en-US')} ${w}${n === 1 ? '' : 's'}`;
+
+// Runs one job from jobs.js in its own worker; cancel() stops it at once
+function runJob(message) {
+  const url = URL.createObjectURL(new Blob([jobSource], { type: 'text/javascript' })), w = new Worker(url);
+  const end = () => { w.terminate(); URL.revokeObjectURL(url); };
+  const done = new Promise((ok, fail) => {
+    w.onmessage = ({ data }) => { end(); data.error ? fail(new Error(data.error)) : ok(data.result); };
+    w.onerror = (e) => { end(); fail(new Error(e.message || 'There was not enough memory for this.')); };
+  });
+  w.postMessage(message);
+  return { done, cancel: end };
+}
 
 // ---------- tabs ----------
 const tabs = ['make', 'scan'];
@@ -26,27 +40,30 @@ for (const t of tabs) {
 }
 
 // ---------- make: inputs ----------
+const MAX_TOTAL = 100e6, WARN_SHEETS = 50;
 let files = []; // {path, data, mtime}
 const isImage = (p) => /\.(jpe?g|png|webp|bmp|avif|heic|heif)$/i.test(p);
 
 async function addFiles(list) { // [{file, path}]
-  $('make-err').textContent = '';
-  const failed = [];
+  inputNote = '';
+  const failed = []; let total = files.reduce((n, f) => n + f.data.length, 0);
   for (const { file, path } of list) {
     if (/(^|\/)(\.DS_Store|Thumbs\.db)$/.test(path)) continue;
-    if (file.size > 20e6) { failed.push(`${path} is over 20 MB, too large for paper.`); continue; }
+    if (total + file.size > MAX_TOTAL) { failed.push(`${path} was left out: a backup can hold up to 100 MB before compression.`); continue; }
+    total += file.size;
     try {
       const item = { path: C.safePath(path), data: new Uint8Array(await file.arrayBuffer()), mtime: file.lastModified };
       files = files.filter((f) => f.path !== item.path).concat(item);
     } catch { failed.push(`${path} could not be read.`); }
   }
   listFiles(); refresh();
-  if (failed.length) $('make-err').textContent = failed.join(' ');
+  if (failed.length) inputNote = failed.slice(0, 3).join(' ') + (failed.length > 3 ? ` And ${failed.length - 3} more.` : '');
+  $('make-err').textContent = inputNote;
 }
 function listFiles() {
   const shown = files.slice(0, 200);
   $('files').replaceChildren(...shown.map((f) => {
-    const b = el('button', { type: 'button', textContent: 'Remove', onclick: () => { files = files.filter((x) => x !== f); listFiles(); refresh(); } });
+    const b = el('button', { type: 'button', textContent: 'Remove', onclick: () => { files = files.filter((x) => x !== f); inputNote = ''; listFiles(); refresh(); } });
     b.setAttribute('aria-label', `Remove ${f.path}`);
     return el('li', {}, el('span', { className: 'n', textContent: f.path }), el('span', { className: 'z', textContent: fmt(f.data.length) }), b);
   }), ...(files.length > 200 ? [el('li', { textContent: `and ${count(files.length - 200, 'more file')}` })] : []));
@@ -64,7 +81,7 @@ async function walk(entry, prefix = '') {
 }
 $('add-files').onclick = () => $('in-files').click();
 $('add-folder').onclick = () => $('in-folder').click();
-$('clear').onclick = () => { files = []; listFiles(); refresh(); };
+$('clear').onclick = () => { files = []; inputNote = ''; listFiles(); refresh(); };
 for (const id of ['in-files', 'in-folder']) $(id).onchange = (e) => {
   addFiles([...e.target.files].map((file) => ({ file, path: file.webkitRelativePath || file.name }))); e.target.value = '';
 };
@@ -102,15 +119,17 @@ async function shrinkImage(f, max) {
 }
 
 // ---------- make: estimate, preview, PDF ----------
-let run = 0, timer, job = null, urls = [];
-function refresh() {
+let run = 0, timer, job = null, urls = [], packing = null, packed = null, inputNote = '';
+function refresh(sameData) {
   clearTimeout(timer); run++; job = null;
-  $('go').disabled = true; $('go').hidden = false; $('made').hidden = true;
+  packing?.cancel(); packing = null;
+  if (sameData !== true) packed = null;
+  $('go').disabled = true; $('go').hidden = false; $('made').hidden = true; $('warn').hidden = true; $('bar').hidden = true;
   timer = setTimeout(estimate, 250);
 }
 async function estimate() {
   const me = run, text = $('text').value, max = +$('shrink').value;
-  $('make-err').textContent = '';
+  $('make-err').textContent = inputNote;
   if (!files.length && !text) {
     $('stack').className = 'stack'; $('est').textContent = $('est-more').textContent = ''; return;
   }
@@ -132,32 +151,79 @@ async function estimate() {
       for (let n = 2; used.has(path); n++) path = `note-${n}.txt`;
       list = [...list, { path, data: new TextEncoder().encode(text) }];
     }
-    const container = C.pack(list, kind), density = DENSITIES[$('density').value], paper = $('paper').value;
-    const p = C.plan(container.length, { shardMax: shardMax(density), spare: +$('spare').value, perSheet: density.cols * density.rows });
-    const auto = kind === 'text' ? 'Text note' : files.length === 1 && !text ? files[0].path.split('/').pop() : new Set(files.map((f) => f.path.split('/')[0])).size === 1 ? files[0].path.split('/')[0] : `${list.length} files`;
+    if (!packed) {
+      packing = runJob({ job: 'pack', files: list, kind });
+      const result = await packing.done;
+      if (me !== run) return;
+      packed = result;
+    }
+    const locked = !!$('pass').value, container = packed, density = DENSITIES[$('density').value], paper = $('paper').value;
+    const p = C.plan(container.length + (locked ? LOCK_OVERHEAD : 0), { shardMax: shardMax(density), spare: +$('spare').value, perSheet: density.cols * density.rows });
+    // File names would show on locked sheets, so don't use them as the title
+    const auto = locked ? 'Locked backup' : kind === 'text' ? 'Text note' : files.length === 1 && !text ? files[0].path.split('/').pop() : new Set(files.map((f) => f.path.split('/')[0])).size === 1 ? files[0].path.split('/')[0] : `${list.length} files`;
     $('title').placeholder = auto;
     const total = list.reduce((n, f) => n + f.data.length, 0);
     $('est').textContent = `${count(p.sheets, 'sheet')}, ${count(p.N, 'code')}`;
     $('shrink-hint').textContent = !max && p.sheets > 10 ? 'Photos take many sheets. Shrinking them loses detail but saves a lot of paper.' : '';
-    if (p.N > C.MAX_CODES) throw new Error('This is too much for paper. Remove some files or shrink the images.');
+    if (p.N > C.MAX_CODES) throw new Error(`This would take ${count(p.sheets, 'sheet')}, more than one backup can hold. Remove some files or shrink the images.`);
     $('est-more').textContent = `${fmt(total)}, stored as ${fmt(container.length)}. Any ${p.canLose === 1 ? 'one code' : `${p.canLose} codes`}${p.canLoseSheets ? ` or ${count(p.canLoseSheets, 'whole sheet')}` : ''} can be lost. The PDF adds a one-page recovery guide.`;
-    const set = C.makeSet(container, p, density.cols, density.rows);
-    const o = { paper, density, title: $('title').value.trim() || auto, date: new Date().toLocaleDateString('en-CA') };
+    if (p.sheets > WARN_SHEETS) {
+      $('warn').textContent = `That is ${count(p.sheets, 'sheet')} to print, store and scan. Consider removing files${files.some((f) => isImage(f.path)) && !max ? ', shrinking the images' : ''}${$('density').value === 'dense' ? '' : ' or choosing the small code size'}.`;
+      $('warn').hidden = false;
+    }
+    $('go').textContent = p.sheets > WARN_SHEETS ? `Make ${count(p.sheets, 'sheet')} anyway` : 'Make PDF';
+    // Locking is slow and happens when the PDF is made. Until then the preview shows stand-in codes.
+    const stand = locked ? new Uint8Array(p.length) : container;
+    if (locked) crypto.getRandomValues(stand.subarray(0, 60000));
+    const set = C.makeSet(stand, p, density.cols, density.rows);
+    const o = { paper, density, title: $('title').value.trim() || auto, date: new Date().toLocaleDateString('en-CA'), locked };
     drawPage($('preview'), sheetOps(set, 0, o), paper, 2);
     $('stack').style.aspectRatio = PAPERS[paper].join('/');
     $('stack').className = `stack on${p.sheets > 1 ? ' many' : ''}`;
-    job = { set, o }; $('go').disabled = false;
-  } catch (e) { if (me === run) $('make-err').textContent = e.message; }
+    job = { set, o, p, container }; $('go').disabled = false;
+  } catch (e) { if (me === run) { $('est').textContent = $('est-more').textContent = ''; $('stack').className = 'stack'; $('make-err').textContent = e.message; } }
 }
-for (const id of ['text', 'title']) $(id).oninput = refresh;
-for (const id of ['shrink', 'density', 'spare', 'paper']) $(id).onchange = refresh;
+$('text').oninput = $('shrink').onchange = () => refresh();
+$('title').oninput = () => refresh(true);
+for (const id of ['density', 'spare', 'paper']) $(id).onchange = () => refresh(true);
+
+// ---------- make: password ----------
+function passwordChanged() {
+  const n = $('pass').value.length;
+  $('pass-more').hidden = !n;
+  if (!n) $('pass2').value = '';
+  $('pass-hint').textContent = `${n < 16 ? 'Longer is safer: use five or more random words, or Suggest one. ' : ''}Keep it apart from the sheets. There is no reset: without it, the data is gone. The title above is printed unencrypted.`;
+  refresh(true);
+}
+$('pass').oninput = passwordChanged;
+$('pass2').oninput = () => { $('make-err').textContent = inputNote; };
+function showPassword(on) { $('pass').type = $('pass2').type = on ? 'text' : 'password'; $('pass-show').setAttribute('aria-pressed', on); $('pass-show').textContent = on ? 'Hide' : 'Show'; }
+$('pass-show').onclick = () => showPassword($('pass').type === 'password');
+$('pass-new').onclick = () => { // 24 characters from 32 = 120 random bits, with no look-alikes
+  const abc = 'abcdefghijkmnpqrstuvwxyz23456789', pick = crypto.getRandomValues(new Uint8Array(24));
+  $('pass').value = $('pass2').value = Array.from(pick, (b) => abc[b & 31]).join('').replace(/.{4}(?=.)/g, '$&-');
+  showPassword(true); passwordChanged();
+};
 $('paper').value = /-(US|CA|MX|PH)$/.test(navigator.language) ? 'letter' : 'a4';
 
 $('go').onclick = async () => {
   if (!job) return;
-  const me = run, { set, o } = job, pdf = new Pdf(o.paper, o.title);
-  $('go').disabled = true; $('bar').hidden = false;
+  const password = $('pass').value;
+  if (job.o.locked) {
+    const wrong = password.length < 8 ? 'Use a password of at least 8 characters.' : password !== $('pass2').value ? 'The two passwords do not match.' : '';
+    $('make-err').textContent = wrong;
+    if (wrong) { $(password.length < 8 ? 'pass' : 'pass2').focus(); return; }
+  }
+  const me = run, { o, p, container } = job, pdf = new Pdf(o.paper, o.title);
+  let { set } = job;
+  $('go').disabled = true; $('bar').hidden = false; $('bar').removeAttribute('value');
   try {
+    if (o.locked) {
+      packing = runJob({ job: 'lock', container, password });
+      const sealed = await packing.done;
+      if (me !== run) return;
+      set = C.makeSet(sealed, p, o.density.cols, o.density.rows);
+    }
     pdf.page(guideOps(set, o));
     for (let s = 0; s < set.sheets; s++) {
       $('bar').value = s / set.sheets; await pause();
@@ -169,15 +235,15 @@ $('go').onclick = async () => {
     Object.assign($('save'), { href: url, download: `${o.title.replace(/[^\p{L}\p{N}._ -]+/gu, '-')} hardcopy ${set.id}.pdf` });
     $('view').href = url;
     $('go').hidden = true; $('made').hidden = false; $('save').focus();
-  } catch (e) { $('make-err').textContent = `The PDF could not be made: ${e.message}`; $('go').disabled = false; }
-  finally { $('bar').hidden = true; }
+  } catch (e) { if (me !== run) return; $('make-err').textContent = `The PDF could not be made: ${e.message}`; $('go').disabled = false; }
+  finally { if (me === run) $('bar').hidden = true; }
 };
 
 // ---------- scan: decoder ----------
 let worker, seq = 0; const waiting = new Map();
 function decode(image, thorough) {
   if (!worker) {
-    worker = new Worker(URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' })));
+    worker = new Worker(URL.createObjectURL(new Blob([scanSource], { type: 'text/javascript' })));
     worker.onmessage = ({ data }) => { waiting.get(data.id)?.(data); waiting.delete(data.id); };
     worker.onerror = () => { $('scan-err').textContent = 'The code reader could not start in this browser.'; };
   }
@@ -256,10 +322,35 @@ function follow(hits) {
   clearTimeout(seenTimer); seenTimer = setTimeout(() => { $('seen').hidden = true; }, 1200);
 }
 function finish(s) {
-  try { s.output = s.rebuild(); }
-  catch (e) { s.output = { error: `${e.message} Clear the scanned codes and scan the sheets again.` }; }
-  stopCamera(); drawSlices(); drawResult();
-  $('result').focus({ preventScroll: true }); $('result').scrollIntoView({ block: 'start' });
+  s.output = { busy: true };
+  stopCamera(); drawSlices();
+  open(s);
+}
+async function open(s, password) {
+  try {
+    s.container ??= s.join();
+    s.output = await runJob({ job: 'open', container: s.container, password }).done;
+    if (!s.output.locked) s.container = null;
+  } catch (e) {
+    s.output = password === undefined ? { error: `${e.message} Clear the scanned codes and scan the sheets again.` } : { locked: true, problem: e.message };
+  }
+  if (current !== s) { if (current) updateProgress(); return; }
+  updateProgress(); drawResult();
+  if (s.output.locked) $('unlock').querySelector('input').focus({ preventScroll: true }); else $('result').focus({ preventScroll: true });
+  $('result').scrollIntoView({ block: 'start' });
+}
+function unlockForm(s) {
+  const input = el('input', { type: 'password', id: 'unlock-pass', autocomplete: 'off', spellcheck: false }), go = el('button', { type: 'submit', className: 'primary', textContent: 'Unlock' });
+  input.setAttribute('autocapitalize', 'off');
+  const see = el('button', { type: 'button', textContent: 'Show', onclick: () => { const on = input.type === 'password'; input.type = on ? 'text' : 'password'; see.textContent = on ? 'Hide' : 'Show'; } });
+  const form = el('form', { id: 'unlock' }, el('label', { htmlFor: 'unlock-pass', textContent: 'Password' }), el('div', { className: 'row' }, input, see, go), el('p', { className: 'err', role: 'alert', textContent: s.output.problem ?? '' }));
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    if (!input.value || go.disabled) return;
+    go.disabled = true; go.textContent = 'Unlocking...'; form.querySelector('.err').textContent = '';
+    open(s, input.value);
+  };
+  return form;
 }
 const TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', avif: 'image/avif', bmp: 'image/bmp', pdf: 'application/pdf', zip: 'application/zip' };
 const ext = (p) => p.split('.').pop().toLowerCase();
@@ -271,8 +362,9 @@ let outUrls = [];
 function drawResult() {
   const box = $('result'), o = current?.output;
   outUrls.forEach(URL.revokeObjectURL); outUrls = [];
-  box.hidden = !o; box.replaceChildren();
-  if (!o) return;
+  box.hidden = !o || !!o.busy; box.replaceChildren();
+  if (box.hidden) return;
+  if (o.locked) { box.append(el('h2', { textContent: 'This backup is locked' }), unlockForm(current)); return; }
   if (o.error) { box.append(el('p', { className: 'err', textContent: o.error })); return; }
   const link = (data, path, label, primary) => {
     const url = URL.createObjectURL(new Blob([data], { type: TYPES[ext(path)] || 'application/octet-stream' })); outUrls.push(url);
@@ -426,7 +518,7 @@ async function readPhotos(list) {
 if (document.querySelector('link[rel=manifest]') && 'serviceWorker' in navigator) {
   const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-  const note = (t) => { $('note').textContent = `${t} Nothing is uploaded, and sheets are not encrypted.`; };
+  const note = (t) => { $('note').textContent = `${t} Nothing is uploaded.`; };
   let ask;
   addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ask = e; $('install-go').hidden = false; });
   addEventListener('appinstalled', () => { $('install-go').hidden = true; });

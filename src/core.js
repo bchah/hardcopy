@@ -113,7 +113,7 @@ export function pack(files, kind) {
   body.set(manifest, 4);
   let o = 4 + manifest.length;
   for (const f of files) { body.set(f.data, o); o += f.data.length; }
-  const z = deflateSync(body, { level: 9 });
+  const z = deflateSync(body, { level: body.length > 8e6 ? 6 : 9 });
   const useZ = z.length < body.length, payload = useZ ? z : body;
   const out = new Uint8Array(17 + payload.length);
   out[0] = useZ ? 1 : 0;
@@ -209,7 +209,8 @@ export class Collector {
     return n.reduce((s, v, g) => s + Math.min(v, groupData(this.K, this.G, g)), 0);
   }
   get complete() { return this.have() === this.K; }
-  rebuild() {
+  // The joined container, with lost codes worked out from the spares
+  join() {
     const { K, G, shards } = this, size = Math.ceil(this.length / K), out = new Uint8Array(size * K);
     for (let g = 0; g < G; g++) {
       const k = groupData(K, G, g), lost = [];
@@ -237,6 +238,6 @@ export class Collector {
       }
       lost.forEach((d, i) => out.set(rows[i].rhs, (d * G + g) * size));
     }
-    return unpack(out.subarray(0, this.length));
+    return out.slice(0, this.length);
   }
 }

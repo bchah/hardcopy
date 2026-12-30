@@ -5,16 +5,21 @@ import { bytesForChars, OVERHEAD, PREFIX } from './core.js';
 
 const MM = 72 / 25.4;
 export const PAPERS = { letter: [612, 792], a4: [595.28, 841.89] };
-// chars = alphanumeric capacity of that QR version at error correction level M
+// chars = alphanumeric capacity of that QR version at error correction level L. Spare codes do the heavy
+// lifting, so the lightest level inside each code leaves the most room for data.
 export const DENSITIES = {
-  easy: { cols: 3, rows: 4, version: 13, chars: 483 },
-  balanced: { cols: 3, rows: 4, version: 20, chars: 970 },
-  dense: { cols: 4, rows: 5, version: 20, chars: 970 },
+  easy: { cols: 3, rows: 4, version: 14, chars: 667 },
+  balanced: { cols: 3, rows: 4, version: 22, chars: 1460 },
+  dense: { cols: 4, rows: 5, version: 21, chars: 1352 },
 };
 export const shardMax = (d) => bytesForChars(d.chars - PREFIX.length) - OVERHEAD;
 
-export function qrModules(text) {
-  const q = qrcode(0, 'M');
+// When codes are not full, use the space for stronger error correction
+export function levelFor(text, version) {
+  return ['H', 'Q', 'M'].find((l) => { try { return qrModules(text, l).n <= 17 + 4 * version; } catch { return false; } }) ?? 'L';
+}
+export function qrModules(text, level) {
+  const q = qrcode(0, level);
   q.addData(text, 'Alphanumeric');
   q.make();
   return { n: q.getModuleCount(), dark: (r, c) => q.isDark(r, c) };
@@ -24,27 +29,29 @@ const LEFT = 11 * MM, TOP = 11 * MM, HEAD = 13 * MM, FOOT = 9 * MM, LABEL = 4.2 
 export function codeSize(paper, d, modules) {
   const [W, H] = PAPERS[paper];
   const cw = (W - 2 * LEFT) / d.cols, ch = (H - 2 * TOP - HEAD - FOOT) / d.rows;
-  // 4.5 clear modules between neighbours, and never print modules larger than 1 mm
-  return { cw, ch, size: Math.min(Math.min(cw, ch - LABEL) / (1 + 4.5 / modules), modules * MM) };
+  // Labels run up the gap beside each code. Keep 4.5 clear modules between neighbours, and modules at most 1 mm.
+  const clear = 1 + 4.5 / modules;
+  return { cw, ch, size: Math.min(cw - LABEL, cw / clear, ch / clear, modules * MM) };
 }
 
 const cut = (s, n) => (s.length > n ? s.slice(0, n - 3) + '...' : s);
 export function sheetOps(set, sheet, o) {
   const [W, H] = PAPERS[o.paper], { cols, rows } = o.density, per = cols * rows;
+  const level = (set.level ??= levelFor(set.text(0), o.density.version));
   const first = sheet * per, last = Math.min(set.N, first + per);
   const ops = [
     { t: cut(o.title, 58), x: LEFT, y: TOP + 11, s: 13, b: 1 },
     { t: `Sheet ${sheet + 1} of ${set.sheets}`, x: W - LEFT, y: TOP + 11, s: 13, b: 1, right: 1 },
-    { t: `Backup ${set.id}   Printed ${o.date}   Codes ${first + 1}-${last} of ${set.N}   Any ${set.canLose} can be missing`, x: LEFT, y: TOP + 23, s: 8 },
+    { t: `Backup ${set.id}   Printed ${o.date}   Codes ${first + 1}-${last} of ${set.N}   Any ${set.canLose} can be missing${o.locked ? '   Password needed' : ''}`, x: LEFT, y: TOP + 23, s: 8 },
     { line: [LEFT, TOP + 29, W - LEFT, TOP + 29] },
     { t: 'Hardcopy sheet. Open the Hardcopy app or hardcopy.html, choose Scan, and point a camera at the codes in any order. No app? See the recovery guide.', x: LEFT, y: H - TOP - 1, s: 7 },
   ];
   for (let i = first; i < last; i++) {
-    const c = (i - first) % cols, r = Math.floor((i - first) / cols), q = qrModules(set.text(i));
+    const c = (i - first) % cols, r = Math.floor((i - first) / cols), q = qrModules(set.text(i), level);
     const { cw, ch, size } = codeSize(o.paper, o.density, q.n);
-    const x = LEFT + cw * c + (cw - size) / 2, y = TOP + HEAD + ch * r + (ch - LABEL - size) / 2;
+    const x = LEFT + cw * c + (cw - LABEL - size) / 2, y = TOP + HEAD + ch * r + (ch - size) / 2;
     ops.push({ q, x, y, s: size });
-    ops.push({ t: `${i + 1}${i >= set.K ? ' spare' : ''}`, x: x + size / 2, y: y + size + 8.5, s: 7, mid: 1 });
+    ops.push({ t: `${i + 1}${i >= set.K ? ' spare' : ''}`, x: x + size + 2.8 * MM, y: y + size / 2, s: 7, up: 1 });
   }
   return ops;
 }
@@ -64,7 +71,7 @@ export function guideOps(set, o) {
   say('The easy way', 13, 1);
   say('1. Open the installed Hardcopy app on a phone, or hardcopy.html in a computer browser. Both work without the internet. Keep a copy on a USB stick stored with these sheets.');
   say('2. Choose Scan. Use the camera, or add photos of the sheets. Any order works, and several codes can be in view at once.');
-  say(`3. The files appear as soon as enough codes are read. Any ${set.canLose} of the ${set.N} codes can be missing or damaged.`, 9.5, 0, 12);
+  say(`3. The files appear as soon as enough codes are read${o.locked ? ' and you enter the password' : ''}. Any ${set.canLose} of the ${set.N} codes can be missing or damaged.`, 9.5, 0, 12);
   say('Without hardcopy.html', 13, 1);
   say('Everything needed to write a new decoder is below. Every code is ordinary QR text that any QR reader can read. All integers are big-endian.', 9.5, 0, 8);
   for (const t of [
@@ -73,10 +80,11 @@ export function guideOps(set, o) {
     'SPARES. Codes with i >= K are spares. Code i is in group i mod G, at position p = floor(i / G). Its payload is the sum, over every data code in the same group (position d), of payload(d) x 1/(p XOR d). Arithmetic is byte by byte in GF(256) with polynomial 0x11D, where addition is XOR. The last data payload is padded with zeros. Solve these linear equations for the missing data payloads.',
     'CONTAINER. [0] 1 = compressed with raw DEFLATE (RFC 1951), 0 = stored. [1-16] first 16 bytes of the SHA-256 of the uncompressed body. [17...] body.',
     'BODY. [0-3] length M of the manifest. Then M bytes of UTF-8 JSON: {"kind", "files": [{"path", "size", "mtime"}]}. Then the contents of each file, one after another, in that order.',
+    ...(o.locked ? ['LOCKED. This backup has a password, so the joined container starts with 2 and wraps the one described above: [1] m, [2] t, [3] p, [4-19] salt, [20-31] nonce, [32...] AES-256-GCM ciphertext ending in its 16-byte tag. Bytes 0-31 are the additional data. The 32-byte key is Argon2id (version 0x13) of the password (UTF-8, NFKC form) and salt, with 2^m KiB of memory, t passes and p lanes. Decrypting gives the container.'] : []),
   ]) say(t, 9.5, 0, 7);
   y += 8;
   say('Printing and storage', 13, 1);
-  say('Print at 100% or "fit to page" in black on plain white paper; laser lasts longest. Keep sheets flat, dry and out of sunlight. After printing, scan them once to check. The contents are not encrypted: anyone holding these sheets can read them.');
+  say('Print at 100% or "fit to page" in black on plain white paper; laser lasts longest. Keep sheets flat, dry and out of sunlight. After printing, scan them once to check. ' + (o.locked ? 'The contents are encrypted. Keep the password somewhere safe, apart from these sheets: without it nobody can recover them.' : 'The contents are not encrypted: anyone holding these sheets can read them.'));
   return ops;
 }
 
@@ -130,8 +138,9 @@ export class Pdf {
         const [a, b, d, e] = o.line;
         c += `0.6 w ${f(a)} ${f(this.H - b)} m ${f(d)} ${f(this.H - e)} l S\n`;
       } else {
-        const shift = o.right ? width(o.t, o.s, o.b) : o.mid ? width(o.t, o.s, o.b) / 2 : 0;
-        c += `BT /F${o.b ? 2 : 1} ${o.s} Tf ${f(o.x - shift)} ${f(this.H - o.y)} Td (${this.esc(o.t)}) Tj ET\n`;
+        const flip = o.up ? width(o.t, o.s, o.b) / 2 : 0;
+        const shift = o.right ? width(o.t, o.s, o.b) : 0;
+        c += `BT /F${o.b ? 2 : 1} ${o.s} Tf ${o.up ? `0 1 -1 0 ${f(o.x)} ${f(this.H - o.y - flip)} Tm` : `${f(o.x - shift)} ${f(this.H - o.y)} Td`} (${this.esc(o.t)}) Tj ET\n`;
       }
     }
     const body = latin(c), cid = this.next++, pid = this.next++;
@@ -165,8 +174,9 @@ export function drawPage(canvas, ops, paper, scale) {
       g.lineWidth = 0.6; g.beginPath(); g.moveTo(o.line[0], o.line[1]); g.lineTo(o.line[2], o.line[3]); g.stroke();
     } else {
       g.font = `${o.b ? 'bold ' : ''}${o.s}px Helvetica, Arial, sans-serif`;
-      g.textAlign = o.right ? 'right' : o.mid ? 'center' : 'left';
-      g.fillText(o.t, o.x, o.y);
+      g.textAlign = o.right ? 'right' : o.up ? 'center' : 'left';
+      g.save(); g.translate(o.x, o.y); if (o.up) g.rotate(-Math.PI / 2);
+      g.fillText(o.t, 0, 0); g.restore();
     }
   }
 }

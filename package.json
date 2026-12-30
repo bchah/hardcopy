@@ -1,1 +1,1 @@
-{"name":"hardcopy","private":true,"type":"module","scripts":{"build":"node build.mjs","test":"node --test test/core.test.mjs"},"dependencies":{"fflate":"^0.8.4","qrcode-generator":"^2.0.4","zxing-wasm":"^3.1.9"},"devDependencies":{"esbuild":"^0.28.2"}}
+{"name":"hardcopy","private":true,"type":"module","scripts":{"build":"node build.mjs","test":"node --test test/core.test.mjs"},"dependencies":{"@noble/ciphers":"^2.5.0","@noble/hashes":"^2.5.1","fflate":"^0.8.4","qrcode-generator":"^2.0.4","zxing-wasm":"^3.1.9"},"devDependencies":{"esbuild":"^0.28.2"}}

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import * as C from '../src/core.js';
+import { lock, unlock, isLocked, LOCK_OVERHEAD } from '../src/lock.js';
 const opt = { shardMax: 623, spare: 0.2, perSheet: 12 };
 const shuffle = (a) => { for (let i = a.length; i--;) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const build = (n, o = opt) => {
@@ -25,7 +26,7 @@ test('round trips with the promised number of codes missing, in any order', () =
     const idx = shuffle(Array.from({ length: set.N }, (_, i) => i).filter((i) => !lost.has(i)));
     const c = restore(idx.map((i) => set.text(i)));
     assert.ok(c.complete, `n=${n}`);
-    assert.deepEqual(c.rebuild().files.map((f) => [f.path, Buffer.from(f.data).toString('hex')]), files.map((f) => [f.path, Buffer.from(f.data).toString('hex')]));
+    assert.deepEqual(C.unpack(c.join()).files.map((f) => [f.path, Buffer.from(f.data).toString('hex')]), files.map((f) => [f.path, Buffer.from(f.data).toString('hex')]));
   }
 });
 test('whole-sheet promise holds for every run of sheets', () => {
@@ -49,5 +50,17 @@ test('not complete one short; damaged and foreign codes rejected', () => {
 test('sheets from the first prototype still read', () => {
   const { set } = build(100);
   assert.equal(C.parseCode(set.text(0).replace('HCP1:', 'HC1:')).id, set.id);
+});
+test('locked backups need the right password and hide everything', () => {
+  const c = C.pack([{ path: 'secret-name.txt', data: new TextEncoder().encode('secret words '.repeat(9)) }], 'files');
+  const a = lock(c, 'pässword'), b = lock(c, 'pässword');
+  assert.ok(isLocked(a) && !isLocked(c));
+  assert.equal(a.length, c.length + LOCK_OVERHEAD);
+  assert.notDeepEqual(a, b); // fresh salt and nonce every time
+  assert.deepEqual(unlock(a, 'pa\u0308ssword'), c); // same password typed on another keyboard
+  assert.throws(() => unlock(a, 'password'), /did not work/);
+  for (const i of [5, 25, 40, a.length - 1]) { const x = a.slice(); x[i] ^= 1; assert.throws(() => unlock(x, 'pässword'), /did not work/); }
+  const greedy = a.slice(); greedy[1] = 30; assert.throws(() => unlock(greedy, 'pässword'), /settings/);
+  assert.throws(() => C.unpack(a), /newer version/);
 });
 test('paths cannot escape', () => assert.equal(C.safePath('../../etc/./x'), 'etc/x'));
