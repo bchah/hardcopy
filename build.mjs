@@ -27,4 +27,13 @@ const hash = createHash('sha256').update(page);
 writeFileSync('site/index.html', page);
 for (const f of ['licenses.txt', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png']) { hash.update(readFileSync(`src/site/${f}`)); copyFileSync(`src/site/${f}`, `site/${f}`); }
 writeFileSync('site/sw.js', readFileSync('src/site/sw.js', 'utf8').replace('__VERSION__', hash.digest('hex').slice(0, 12)));
+// Experimental page format test, at test/ on the site and as a file for a computer
+const lab = { ...workers, 'worker:page': await bundle('lab/worker.js') };
+const labApp = (await build({ ...common, entryPoints: ['lab/app.js'], plugins: [{ name: 'worker-source', setup(b) {
+  b.onResolve({ filter: /^worker:/ }, ({ path }) => ({ path, namespace: 'w' }));
+  b.onLoad({ filter: /.*/, namespace: 'w' }, ({ path }) => ({ contents: lab[path], loader: 'text' }));
+} }] })).outputFiles[0].text;
+const labPage = readFileSync('lab/template.html', 'utf8').replace('/*JS*/', () => labApp.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--'));
+mkdirSync('site/test', { recursive: true });
+writeFileSync('site/test/index.html', labPage); writeFileSync('format-test.html', labPage);
 console.log(`hardcopy.html ${(html.length / 1e6).toFixed(2)} MB, and site/`);
