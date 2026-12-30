@@ -1,0 +1,26 @@
+// Bundles everything, including the WebAssembly QR reader, into one file: hardcopy.html
+import { build } from 'esbuild';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+const common = { bundle: true, minify: true, write: false, format: 'iife', target: 'es2022', loader: { '.wasm': 'binary' }, legalComments: 'none', logLevel: 'error', external: ['module', 'node:*'] };
+const worker = (await build({ ...common, entryPoints: ['src/worker.js'] })).outputFiles[0].text;
+const app = (await build({ ...common, entryPoints: ['src/app.js'], plugins: [{ name: 'worker-source', setup(b) {
+  b.onResolve({ filter: /^worker-source$/ }, () => ({ path: 'w', namespace: 'w' }));
+  b.onLoad({ filter: /.*/, namespace: 'w' }, () => ({ contents: worker, loader: 'text' }));
+} }] })).outputFiles[0].text;
+const html = readFileSync('src/template.html', 'utf8')
+  .replace('/*CSS*/', () => readFileSync('src/style.css', 'utf8'))
+  .replace('<script>/*JS*/', () => `<!-- Hardcopy. License: GNU AGPL v3. Source: https://github.com/bchah/hardcopy -->\n<!-- Includes qrcode-generator (MIT, Kazuhiko Arase), fflate (MIT, Arjun Barrett), zxing-wasm (MIT, Ze-Zheng Wu) and zxing-cpp (Apache-2.0) -->\n<script>${app.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--')}`);
+writeFileSync('hardcopy.html', html);
+
+// site/: the same app plus install and offline files, to upload to any https host
+const page = html
+  .replace("worker-src blob:", "worker-src blob: 'self'; manifest-src 'self'")
+  .replace("img-src blob: data:", "img-src 'self' blob: data:")
+  .replace('<!--SITE-->', '<link rel="manifest" href="manifest.webmanifest">\n<link rel="apple-touch-icon" href="icon-180.png">\n<meta name="theme-color" content="#d5dcdd">');
+mkdirSync('site', { recursive: true });
+const hash = createHash('sha256').update(page);
+writeFileSync('site/index.html', page);
+for (const f of ['licenses.txt', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png']) { hash.update(readFileSync(`src/site/${f}`)); copyFileSync(`src/site/${f}`, `site/${f}`); }
+writeFileSync('site/sw.js', readFileSync('src/site/sw.js', 'utf8').replace('__VERSION__', hash.digest('hex').slice(0, 12)));
+console.log(`hardcopy.html ${(html.length / 1e6).toFixed(2)} MB, and site/`);

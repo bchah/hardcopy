@@ -1,0 +1,413 @@
+import { zipSync } from 'fflate';
+import * as C from './core.js';
+import { PAPERS, DENSITIES, shardMax, sheetOps, guideOps, drawPage, Pdf } from './sheets.js';
+import workerSource from 'worker-source';
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const pause = () => new Promise((r) => setTimeout(r));
+const fmt = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? `${(n / 1e3).toFixed(1)} KB` : `${(n / 1e6).toFixed(1)} MB`);
+const count = (n, w) => `${n.toLocaleString('en-US')} ${w}${n === 1 ? '' : 's'}`;
+
+// ---------- tabs ----------
+const tabs = ['make', 'scan'];
+function show(name, focus) {
+  for (const t of tabs) {
+    const on = t === name;
+    $(t).hidden = !on; $(`tab-${t}`).setAttribute('aria-selected', on); $(`tab-${t}`).tabIndex = on ? 0 : -1;
+    if (on && focus) $(`tab-${t}`).focus();
+  }
+  if (name !== 'scan') stopCamera();
+  history.replaceState(null, '', name === 'scan' ? '#scan' : '#make');
+}
+for (const t of tabs) {
+  $(`tab-${t}`).onclick = () => show(t);
+  $(`tab-${t}`).onkeydown = (e) => { if (/^Arrow(Left|Right)$/.test(e.key)) show(tabs.find((x) => x !== t), true); };
+}
+
+// ---------- make: inputs ----------
+let files = []; // {path, data, mtime}
+const isImage = (p) => /\.(jpe?g|png|webp|bmp|avif|heic|heif)$/i.test(p);
+
+async function addFiles(list) { // [{file, path}]
+  $('make-err').textContent = '';
+  const failed = [];
+  for (const { file, path } of list) {
+    if (/(^|\/)(\.DS_Store|Thumbs\.db)$/.test(path)) continue;
+    if (file.size > 20e6) { failed.push(`${path} is over 20 MB, too large for paper.`); continue; }
+    try {
+      const item = { path: C.safePath(path), data: new Uint8Array(await file.arrayBuffer()), mtime: file.lastModified };
+      files = files.filter((f) => f.path !== item.path).concat(item);
+    } catch { failed.push(`${path} could not be read.`); }
+  }
+  listFiles(); refresh();
+  if (failed.length) $('make-err').textContent = failed.join(' ');
+}
+function listFiles() {
+  const shown = files.slice(0, 200);
+  $('files').replaceChildren(...shown.map((f) => {
+    const b = el('button', { type: 'button', textContent: 'Remove', onclick: () => { files = files.filter((x) => x !== f); listFiles(); refresh(); } });
+    b.setAttribute('aria-label', `Remove ${f.path}`);
+    return el('li', {}, el('span', { className: 'n', textContent: f.path }), el('span', { className: 'z', textContent: fmt(f.data.length) }), b);
+  }), ...(files.length > 200 ? [el('li', { textContent: `and ${count(files.length - 200, 'more file')}` })] : []));
+  $('clear').hidden = !files.length;
+  $('shrink-field').hidden = !files.some((f) => isImage(f.path));
+}
+async function walk(entry, prefix = '') {
+  if (entry.isFile) return [{ file: await new Promise((a, b) => entry.file(a, b)), path: prefix + entry.name }];
+  const reader = entry.createReader(), out = [];
+  for (;;) { // readEntries returns at most 100 at a time
+    const batch = await new Promise((a, b) => reader.readEntries(a, b));
+    if (!batch.length) return out;
+    for (const e of batch) out.push(...await walk(e, `${prefix}${entry.name}/`));
+  }
+}
+$('add-files').onclick = () => $('in-files').click();
+$('add-folder').onclick = () => $('in-folder').click();
+$('clear').onclick = () => { files = []; listFiles(); refresh(); };
+for (const id of ['in-files', 'in-folder']) $(id).onchange = (e) => {
+  addFiles([...e.target.files].map((file) => ({ file, path: file.webkitRelativePath || file.name }))); e.target.value = '';
+};
+document.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); $('drop').classList.add('over'); } });
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('drop').classList.remove('over'); });
+document.addEventListener('drop', async (e) => {
+  $('drop').classList.remove('over');
+  if (!e.dataTransfer.files.length) return;
+  e.preventDefault();
+  if (!$('scan').hidden) return readPhotos([...e.dataTransfer.files]);
+  const plain = [...e.dataTransfer.files];
+  const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+  try { addFiles(entries.length ? (await Promise.all(entries.map((x) => walk(x)))).flat() : plain.map((file) => ({ file, path: file.name }))); }
+  catch { $('make-err').textContent = 'That folder could not be read. Try the Add folder button.'; }
+});
+
+const shrunk = new WeakMap();
+async function shrinkImage(f, max) {
+  const cache = shrunk.get(f) ?? shrunk.set(f, {}).get(f);
+  if (cache[max]) return cache[max];
+  let out = f;
+  try {
+    const bmp = await createImageBitmap(new Blob([f.data])), k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = el('canvas', { width: Math.max(1, Math.round(bmp.width * k)), height: Math.max(1, Math.round(bmp.height * k)) });
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const get = (type) => new Promise((r) => c.toBlob(r, type, 0.6));
+    let blob = await get('image/webp');
+    if (blob?.type !== 'image/webp') { // Safari cannot write WebP
+      const g = c.getContext('2d'); g.globalCompositeOperation = 'destination-over'; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+      blob = await get('image/jpeg');
+    }
+    if (blob.size < f.data.length) out = { path: `${f.path.replace(/\.[^.]+$/, '')}.${blob.type.split('/')[1].replace('jpeg', 'jpg')}`, data: new Uint8Array(await blob.arrayBuffer()), mtime: f.mtime };
+  } catch { /* the browser cannot open this image: keep the original */ }
+  return (cache[max] = out);
+}
+
+// ---------- make: estimate, preview, PDF ----------
+let run = 0, timer, job = null, urls = [];
+function refresh() {
+  clearTimeout(timer); run++; job = null;
+  $('go').disabled = true; $('go').hidden = false; $('made').hidden = true;
+  timer = setTimeout(estimate, 250);
+}
+async function estimate() {
+  const me = run, text = $('text').value, max = +$('shrink').value;
+  $('make-err').textContent = '';
+  if (!files.length && !text) {
+    $('stack').className = 'stack'; $('est').textContent = $('est-more').textContent = ''; return;
+  }
+  $('est').textContent = 'Measuring...'; await pause();
+  try {
+    let list = files;
+    if (max) { list = []; for (const f of files) list.push(isImage(f.path) ? await shrinkImage(f, max) : f); }
+    if (me !== run) return;
+    // Shrinking can make a.png and a.jpg collide
+    const used = new Set();
+    list = list.map((f) => {
+      let path = f.path;
+      for (let n = 2; used.has(path); n++) path = f.path.replace(/(\.[^./]+)?$/, `-${n}$1`);
+      used.add(path); return { ...f, path };
+    });
+    const kind = files.length ? 'files' : 'text';
+    if (text) {
+      let path = 'note.txt';
+      for (let n = 2; used.has(path); n++) path = `note-${n}.txt`;
+      list = [...list, { path, data: new TextEncoder().encode(text) }];
+    }
+    const container = C.pack(list, kind), density = DENSITIES[$('density').value], paper = $('paper').value;
+    const p = C.plan(container.length, { shardMax: shardMax(density), spare: +$('spare').value, perSheet: density.cols * density.rows });
+    const auto = kind === 'text' ? 'Text note' : files.length === 1 && !text ? files[0].path.split('/').pop() : new Set(files.map((f) => f.path.split('/')[0])).size === 1 ? files[0].path.split('/')[0] : `${list.length} files`;
+    $('title').placeholder = auto;
+    const total = list.reduce((n, f) => n + f.data.length, 0);
+    $('est').textContent = `${count(p.sheets, 'sheet')}, ${count(p.N, 'code')}`;
+    $('shrink-hint').textContent = !max && p.sheets > 10 ? 'Photos take many sheets. Shrinking them loses detail but saves a lot of paper.' : '';
+    if (p.N > C.MAX_CODES) throw new Error('This is too much for paper. Remove some files or shrink the images.');
+    $('est-more').textContent = `${fmt(total)}, stored as ${fmt(container.length)}. Any ${p.canLose === 1 ? 'one code' : `${p.canLose} codes`}${p.canLoseSheets ? ` or ${count(p.canLoseSheets, 'whole sheet')}` : ''} can be lost. The PDF adds a one-page recovery guide.`;
+    const set = C.makeSet(container, p, density.cols, density.rows);
+    const o = { paper, density, title: $('title').value.trim() || auto, date: new Date().toLocaleDateString('en-CA') };
+    drawPage($('preview'), sheetOps(set, 0, o), paper, 2);
+    $('stack').style.aspectRatio = PAPERS[paper].join('/');
+    $('stack').className = `stack on${p.sheets > 1 ? ' many' : ''}`;
+    job = { set, o }; $('go').disabled = false;
+  } catch (e) { if (me === run) $('make-err').textContent = e.message; }
+}
+for (const id of ['text', 'title']) $(id).oninput = refresh;
+for (const id of ['shrink', 'density', 'spare', 'paper']) $(id).onchange = refresh;
+$('paper').value = /-(US|CA|MX|PH)$/.test(navigator.language) ? 'letter' : 'a4';
+
+$('go').onclick = async () => {
+  if (!job) return;
+  const me = run, { set, o } = job, pdf = new Pdf(o.paper, o.title);
+  $('go').disabled = true; $('bar').hidden = false;
+  try {
+    pdf.page(guideOps(set, o));
+    for (let s = 0; s < set.sheets; s++) {
+      $('bar').value = s / set.sheets; await pause();
+      if (me !== run) return;
+      pdf.page(sheetOps(set, s, o));
+    }
+    urls.forEach(URL.revokeObjectURL);
+    const url = URL.createObjectURL(pdf.blob()); urls = [url];
+    Object.assign($('save'), { href: url, download: `${o.title.replace(/[^\p{L}\p{N}._ -]+/gu, '-')} hardcopy ${set.id}.pdf` });
+    $('view').href = url;
+    $('go').hidden = true; $('made').hidden = false; $('save').focus();
+  } catch (e) { $('make-err').textContent = `The PDF could not be made: ${e.message}`; $('go').disabled = false; }
+  finally { $('bar').hidden = true; }
+};
+
+// ---------- scan: decoder ----------
+let worker, seq = 0; const waiting = new Map();
+function decode(image, thorough) {
+  if (!worker) {
+    worker = new Worker(URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' })));
+    worker.onmessage = ({ data }) => { waiting.get(data.id)?.(data); waiting.delete(data.id); };
+    worker.onerror = () => { $('scan-err').textContent = 'The code reader could not start in this browser.'; };
+  }
+  return new Promise((r) => { waiting.set(++seq, r); worker.postMessage({ id: seq, image, thorough }, [image.data.buffer]); });
+}
+
+// ---------- scan: progress ----------
+const sets = new Map(); let current = null;
+function accept(text) { // -> 'new' | 'seen' | null
+  const h = C.parseCode(text);
+  if (!h) return null;
+  if (!sets.has(h.key)) sets.set(h.key, Object.assign(new C.Collector(h), { key: h.key }));
+  const s = sets.get(h.key), fresh = !s.output && s.add(h);
+  if (current !== s && (fresh || !current)) { current = s; drawSlices(); }
+  if (!fresh) return 'seen';
+  $('slices').querySelector(`[data-i="${h.index}"]`)?.classList.add('got');
+  updateProgress();
+  if (s.complete) finish(s);
+  return 'new';
+}
+function drawSlices() {
+  const s = current, per = s.cols * s.rows;
+  $('slices').replaceChildren(...Array.from({ length: Math.ceil(s.N / per) }, (_, p) => {
+    const grid = el('i');
+    grid.style.gridTemplateColumns = `repeat(${s.cols},1fr)`;
+    for (let i = p * per; i < (p + 1) * per; i++) {
+      const b = el('b', { className: i >= s.N ? 'none' : s.shards.has(i) ? 'got' : s.output ? 'made' : '', title: `Code ${i + 1}` });
+      b.dataset.i = i; grid.append(b);
+    }
+    return el('div', { className: 'mini' }, grid, el('span', { textContent: `Sheet ${p + 1}` }));
+  }));
+  updateProgress(); drawResult();
+}
+function updateProgress() {
+  const s = current; $('progress').hidden = !s;
+  $('sets').hidden = sets.size < 2;
+  $('sets').replaceChildren(...[...sets.values()].map((x) => {
+    const b = el('button', { type: 'button', textContent: `${x.id}: ${x.output ? 'done' : `${x.have()} of ${x.K}`}`, onclick: () => { current = x; drawSlices(); } });
+    b.setAttribute('aria-pressed', x === s); return b;
+  }));
+  if (!s) return;
+  const have = s.have(), per = s.cols * s.rows, left = [];
+  $('count').textContent = s.output ? `Rebuilt from ${count(s.shards.size, 'code')}` : `${have} of ${s.K} codes`;
+  [...$('slices').children].forEach((m, p) => {
+    const n = Math.min(per, s.N - p * per); let got = 0;
+    for (let i = p * per; i < p * per + n; i++) got += s.shards.has(i);
+    m.classList.toggle('full', got === n);
+    if (got < n) left.push(p + 1);
+  });
+  $('need').textContent = s.output ? '' : `Backup ${s.id}. ${s.K - have} more to go; any unscanned code on ${left.length === 1 ? 'sheet' : 'sheets'} ${left.slice(0, 8).join(', ')}${left.length > 8 ? '...' : ''} can help.`;
+}
+function finish(s) {
+  try { s.output = s.rebuild(); }
+  catch (e) { s.output = { error: `${e.message} Clear the scanned codes and scan the sheets again.` }; }
+  stopCamera(); drawSlices(); drawResult();
+  $('result').focus({ preventScroll: true }); $('result').scrollIntoView({ block: 'start' });
+}
+const TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', avif: 'image/avif', bmp: 'image/bmp', pdf: 'application/pdf', zip: 'application/zip' };
+const ext = (p) => p.split('.').pop().toLowerCase();
+function asText(f) {
+  if (f.data.length > 2e6) return null;
+  try { const t = new TextDecoder('utf-8', { fatal: true }).decode(f.data); return /[\x00-\x08\x0e-\x1f]/.test(t) ? null : t; } catch { return null; }
+}
+let outUrls = [];
+function drawResult() {
+  const box = $('result'), o = current?.output;
+  outUrls.forEach(URL.revokeObjectURL); outUrls = [];
+  box.hidden = !o; box.replaceChildren();
+  if (!o) return;
+  if (o.error) { box.append(el('p', { className: 'err', textContent: o.error })); return; }
+  const link = (data, path, label, primary) => {
+    const url = URL.createObjectURL(new Blob([data], { type: TYPES[ext(path)] || 'application/octet-stream' })); outUrls.push(url);
+    return el('a', { href: url, download: path.split('/').pop(), textContent: label, className: primary ? 'primary' : '' });
+  };
+  // Phones: the share sheet is the dependable way to save a file from an installed app
+  const share = (data, path) => {
+    const file = new File([data], path.split('/').pop(), { type: TYPES[ext(path)] || (asText({ data }) !== null ? 'text/plain' : 'application/octet-stream') });
+    if (!matchMedia('(pointer: coarse)').matches || !navigator.canShare?.({ files: [file] })) return '';
+    return el('button', { type: 'button', textContent: 'Share or save to phone', onclick: () => navigator.share({ files: [file] }).catch(() => {}) });
+  };
+  const [f] = o.files, one = o.files.length === 1, text = one ? asText(f) : null;
+  box.append(el('h2', { textContent: o.kind === 'text' ? 'Your text' : one ? f.path.split('/').pop() : count(o.files.length, 'file') }));
+  if (text !== null) {
+    const copy = el('button', { type: 'button', textContent: 'Copy text' });
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied'; }
+      catch { getSelection().selectAllChildren(box.querySelector('pre')); copy.textContent = 'Selected. Copy it now'; }
+    };
+    box.append(el('pre', { textContent: text }), el('div', { className: 'row' }, copy, link(f.data, f.path, 'Save as file', true), share(f.data, f.path)));
+  } else if (one) {
+    const a = link(f.data, f.path, `Save file (${fmt(f.data.length)})`, true);
+    if (TYPES[ext(f.path)]?.startsWith('image/')) box.append(el('img', { src: a.href, alt: f.path }));
+    box.append(el('div', { className: 'row' }, a, share(f.data, f.path)));
+  } else {
+    const tree = Object.create(null);
+    for (const x of o.files) tree[x.path] = x.data;
+    const zip = zipSync(tree), name = `hardcopy-${current.id}.zip`;
+    box.append(el('div', { className: 'row' }, link(zip, name, 'Save all as zip', true), share(zip, name)),
+      el('ul', { className: 'files' }, ...o.files.slice(0, 500).map((x) => el('li', {}, el('span', { className: 'n', textContent: x.path }), el('span', { className: 'z', textContent: fmt(x.data.length) }), link(x.data, x.path, 'Save')))));
+  }
+}
+$('reset').onclick = () => { sets.clear(); current = null; $('progress').hidden = $('sets').hidden = $('result').hidden = true; $('scan-note').textContent = $('scan-err').textContent = ''; };
+
+// ---------- scan: camera ----------
+let stream = null, session = 0, audio = null, soundOn = true, lock = null;
+function tick() {
+  navigator.vibrate?.(25);
+  if (!soundOn || !audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.frequency.value = 880; g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.1);
+}
+function stopCamera() {
+  session++; stream?.getTracks().forEach((t) => t.stop()); stream = null;
+  $('video').srcObject = null; $('idle').hidden = false; $('tools').hidden = true;
+  $('overlay').getContext('2d').clearRect(0, 0, 1e5, 1e5);
+  lock?.release().catch(() => {}); lock = null;
+}
+async function startCamera(deviceId) {
+  stopCamera(); const me = session;
+  $('scan-err').textContent = '';
+  if (!navigator.mediaDevices?.getUserMedia) {
+    $('scan-err').textContent = 'This browser only allows the camera on a secure (https) page or a file opened on a computer. Add photos of the sheets instead.'; return;
+  }
+  try { audio ??= new AudioContext(); audio.resume(); } catch { /* no sound */ }
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+      ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } }),
+      width: { ideal: 2560 }, height: { ideal: 1440 },
+    } });
+    if (me !== session) { s.getTracks().forEach((t) => t.stop()); return; }
+    stream = s;
+  } catch (e) {
+    $('scan-err').textContent = e.name === 'NotAllowedError' ? 'Camera access is blocked. Allow it in the browser settings, or add photos of the sheets.'
+      : e.name === 'NotFoundError' ? 'No camera found. Connect one, or add photos of the sheets.' : `The camera could not start (${e.message}). Close other apps using it, or add photos of the sheets.`;
+    return;
+  }
+  const track = stream.getVideoTracks()[0], video = $('video');
+  track.onended = () => { if (me === session) { stopCamera(); $('scan-err').textContent = 'The camera was disconnected. Your progress is kept; start it again to carry on.'; } };
+  track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  video.srcObject = stream; await video.play().catch(() => {});
+  if (me !== session) return;
+  $('idle').hidden = true; $('tools').hidden = false;
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+  $('device').replaceChildren(...cams.map((d, i) => el('option', { value: d.deviceId, textContent: d.label || `Camera ${i + 1}` })));
+  $('device').value = track.getSettings().deviceId; $('device').hidden = cams.length < 2;
+  $('torch').hidden = !track.getCapabilities?.().torch; $('torch').setAttribute('aria-pressed', false);
+  navigator.wakeLock?.request('screen').then((l) => { if (me === session) lock = l; else l.release(); }).catch(() => {});
+  loop(me);
+}
+async function loop(me) {
+  const video = $('video'), over = $('overlay'), g = over.getContext('2d');
+  const grab = el('canvas'), gg = grab.getContext('2d', { willReadFrequently: true });
+  const flash = new Map(); // code text -> time it was first read
+  while (me === session) {
+    if (video.readyState < 2 || document.hidden) { await new Promise((r) => setTimeout(r, 100)); continue; }
+    const w = video.videoWidth, h = video.videoHeight;
+    if (grab.width !== w || grab.height !== h) { grab.width = over.width = w; grab.height = over.height = h; }
+    gg.drawImage(video, 0, 0);
+    const { found } = await decode(gg.getImageData(0, 0, w, h), false);
+    if (me !== session) return;
+    let fresh = false; const now = performance.now();
+    g.clearRect(0, 0, w, h);
+    for (const { text, p } of found) {
+      const r = accept(text);
+      if (me !== session) return; // that code finished the backup
+      if (r === 'new') { fresh = true; flash.set(text, now); }
+      g.beginPath();
+      [p.topLeft, p.topRight, p.bottomRight, p.bottomLeft].forEach((q, i) => (i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y)));
+      g.closePath();
+      g.fillStyle = !r ? 'rgba(163,33,15,.5)' : now - (flash.get(text) ?? -1e9) < 500 ? 'rgba(242,234,58,.5)' : 'rgba(242,234,58,.18)';
+      g.strokeStyle = r ? '#f2ea3a' : '#a3210f'; g.lineWidth = Math.max(3, w / 400); g.fill(); g.stroke();
+    }
+    if (found.length && found.every((f) => !C.parseCode(f.text))) $('scan-note').textContent = 'That QR code is not from a Hardcopy sheet.';
+    else if (found.length) $('scan-note').textContent = '';
+    if (fresh) tick();
+    await new Promise((r) => requestAnimationFrame(r));
+  }
+}
+$('start').onclick = () => startCamera();
+$('stop').onclick = stopCamera;
+$('device').onchange = (e) => startCamera(e.target.value);
+$('sound').onclick = () => { soundOn = !soundOn; $('sound').setAttribute('aria-pressed', soundOn); };
+$('torch').onclick = async () => {
+  const on = $('torch').getAttribute('aria-pressed') !== 'true';
+  try { await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: on }] }); $('torch').setAttribute('aria-pressed', on); } catch { $('torch').hidden = true; }
+};
+
+// ---------- scan: photos ----------
+$('photos').onclick = () => $('in-photos').click();
+$('in-photos').onchange = (e) => { readPhotos([...e.target.files]); e.target.value = ''; };
+async function readPhotos(list) {
+  $('scan-err').textContent = ''; let fresh = 0, seen = 0; const empty = [];
+  for (const [n, f] of list.entries()) {
+    $('scan-note').textContent = `Reading photo ${n + 1} of ${list.length}...`;
+    try {
+      const bmp = await createImageBitmap(f), hits = new Set();
+      for (const max of [4200, 2400]) { // a second size catches codes the first pass misses
+        const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+        if (max < 4200 && k === 1) break;
+        const c = el('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) }), g = c.getContext('2d');
+        g.drawImage(bmp, 0, 0, c.width, c.height);
+        for (const r of (await decode(g.getImageData(0, 0, c.width, c.height), true)).found) hits.add(r.text);
+      }
+      let any = false;
+      for (const t of hits) { const r = accept(t); if (r) any = true; if (r === 'new') fresh++; else if (r) seen++; }
+      if (!any) empty.push(f.name);
+    } catch { empty.push(f.name); }
+  }
+  $('scan-note').textContent = `${count(fresh, 'new code')} found${seen ? `, ${seen} already scanned` : ''}.`;
+  if (empty.length) $('scan-err').textContent = `No Hardcopy codes found in ${empty.join(', ')}. Try a closer, sharper photo.`;
+}
+
+// ---------- install (hosted version only) ----------
+if (document.querySelector('link[rel=manifest]') && 'serviceWorker' in navigator) {
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  const note = (t) => { $('install').hidden = false; $('install-note').textContent = t; };
+  let ask;
+  addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ask = e; $('install-go').hidden = false; });
+  addEventListener('appinstalled', () => { $('install-go').hidden = true; });
+  $('install-go').onclick = async () => { $('install-go').hidden = true; await ask?.prompt(); };
+  note('Saving the app on this device...');
+  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
+    navigator.storage?.persist?.().catch(() => {});
+    note(installed ? 'Saved on this device. Ready to use offline.'
+      : ios ? 'Works offline now. To keep it for good, tap Share, then Add to Home Screen, and open it from there once while online.'
+        : 'Works offline now. Install it, or add it to your home screen, to keep it for good.');
+  }).catch(() => note('This browser could not save the app for offline use. Reload to try again, and avoid private browsing.'));
+}
+
+show(location.hash === '#scan' ? 'scan' : 'make');
+estimate();
