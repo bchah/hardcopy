@@ -247,7 +247,7 @@ function decode(image, thorough) {
     worker.onmessage = ({ data }) => { waiting.get(data.id)?.(data); waiting.delete(data.id); };
     worker.onerror = () => { $('scan-err').textContent = 'The code reader could not start in this browser.'; };
   }
-  return new Promise((r) => { waiting.set(++seq, r); worker.postMessage({ id: seq, image, thorough }, [image.data.buffer]); });
+  return new Promise((r) => { waiting.set(++seq, r); worker.postMessage({ id: seq, image, thorough, have: current && { key: current.key, list: [...current.shards.keys()] } }, [image.data.buffer]); });
 }
 
 // ---------- scan: progress ----------
@@ -321,8 +321,11 @@ function follow(hits) {
   const sheet = [...tally].sort((a, b) => b[1] - a[1])[0][0];
   if (fresh.length || sheet !== lastSheet) reveal(sheet);
   if (!fresh.length && $('seen').classList.contains('new') && !$('seen').hidden) return; // let the good news stay a moment
-  $('seen').textContent = fresh.length ? `Sheet ${sheet + 1}: ${tally.get(sheet)} new` : `Sheet ${sheet + 1}: already scanned`;
-  $('seen').classList.toggle('new', fresh.length > 0); $('seen').hidden = false;
+  say(fresh.length ? `Sheet ${sheet + 1}: ${tally.get(sheet)} new` : `Sheet ${sheet + 1}: already scanned`, fresh.length > 0);
+}
+function say(text, good) {
+  $('seen').textContent = text;
+  $('seen').classList.toggle('new', good); $('seen').hidden = false;
   clearTimeout(seenTimer); seenTimer = setTimeout(() => { $('seen').hidden = true; }, 1200);
 }
 function finish(s) {
@@ -455,12 +458,13 @@ async function loop(me) {
   const video = $('video'), over = $('overlay'), g = over.getContext('2d');
   const grab = el('canvas'), gg = grab.getContext('2d', { willReadFrequently: true });
   const flash = new Map(); // code text -> time it was first read
+  let stuck = 0; // since when codes have been in view without any being readable
   while (me === session) {
     if (video.readyState < 2 || document.hidden) { await new Promise((r) => setTimeout(r, 100)); continue; }
     const w = video.videoWidth, h = video.videoHeight;
     if (grab.width !== w || grab.height !== h) { grab.width = over.width = w; grab.height = over.height = h; }
     gg.drawImage(video, 0, 0);
-    const { found } = await decode(gg.getImageData(0, 0, w, h), false);
+    const { found, missed } = await decode(gg.getImageData(0, 0, w, h), false);
     if (me !== session) return;
     let fresh = false; const now = performance.now(), hits = [];
     g.clearRect(0, 0, w, h);
@@ -470,7 +474,7 @@ async function loop(me) {
       if (r === 'new') { fresh = true; flash.set(text, now); }
       if (r) { const { key, index } = C.parseCode(text); hits.push({ key, index, fresh: r === 'new' }); }
       g.beginPath();
-      [p.topLeft, p.topRight, p.bottomRight, p.bottomLeft].forEach((q, i) => (i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y)));
+      p.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
       g.closePath();
       g.fillStyle = !r ? 'rgba(163,33,15,.5)' : now - (flash.get(text) ?? -1e9) < 500 ? 'rgba(242,234,58,.5)' : 'rgba(242,234,58,.18)';
       g.strokeStyle = r ? '#f2ea3a' : '#a3210f'; g.lineWidth = Math.max(3, w / 400); g.fill(); g.stroke();
@@ -478,6 +482,8 @@ async function loop(me) {
     if (found.length && found.every((f) => !C.parseCode(f.text))) $('scan-note').textContent = 'That QR code is not from a Hardcopy sheet.';
     else if (found.length) $('scan-note').textContent = '';
     follow(hits);
+    if (found.length || !missed) stuck = 0; else stuck ||= now;
+    if (stuck && now - stuck > 1200) say('Hold the phone flatter, or move back a little', false);
     if (fresh) tick();
     await new Promise((r) => requestAnimationFrame(r));
   }

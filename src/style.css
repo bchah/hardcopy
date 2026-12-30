@@ -71,7 +71,7 @@ progress{width:100%;accent-color:var(--ink)}
 .logo{height:40px;width:auto;display:block}
 #result a:not(.primary){color:var(--ink)}
 .stack p{color:var(--soft)}.stack.on{background:#fff}
-.seen{position:absolute;top:12px;left:50%;transform:translateX(-50%);margin:0;padding:6px 14px;border-radius:6px;background:#0e1623;color:#fff;font-weight:600;white-space:nowrap}
+.seen{max-width:calc(100% - 16px);font-size:15px;position:absolute;top:12px;left:50%;transform:translateX(-50%);margin:0;padding:6px 14px;border-radius:6px;background:#0e1623;color:#fff;font-weight:600;white-space:nowrap}
 .seen.new{background:var(--mark);color:var(--dark)}
 .mini.now{outline:2.5px solid var(--ink)}
 /* While the camera runs, everything fits on one screen: camera on top, sheets in one row that follows along */

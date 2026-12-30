@@ -34,6 +34,12 @@ export function codeSize(paper, d, modules) {
   return { cw, ch, size: Math.min(cw - LABEL, cw / clear, ch / clear, modules * MM) };
 }
 
+// How sheets printed before labels moved to the side were laid out; needed to find codes on them
+export function oldCodeSize(paper, d, modules) {
+  const [W, H] = PAPERS[paper], cw = (W - 2 * LEFT) / d.cols, ch = (H - 2 * TOP - HEAD - FOOT) / d.rows;
+  return { cw, ch, size: Math.min(Math.min(cw, ch - LABEL) / (1 + 4.5 / modules), modules * MM) };
+}
+
 const cut = (s, n) => (s.length > n ? s.slice(0, n - 3) + '...' : s);
 export function sheetOps(set, sheet, o) {
   const [W, H] = PAPERS[o.paper], { cols, rows } = o.density, per = cols * rows;
