@@ -275,7 +275,7 @@ function drawSlices() {
     }
     return el('div', { className: 'mini' }, grid, el('span', { textContent: `Sheet ${p + 1}` }));
   }));
-  lastSheet = -1; updateProgress(); drawResult();
+  lastSheet = -1; updateProgress(); drawResult(); fitCamera();
 }
 function updateProgress() {
   const s = current; $('progress').hidden = !s;
@@ -294,6 +294,10 @@ function updateProgress() {
     if (got < n) left.push(p + 1);
   });
   $('need').textContent = s.output ? '' : `Backup ${s.id}. ${s.K - have} more to go; any unscanned code on ${left.length === 1 ? 'sheet' : 'sheets'} ${left.slice(0, 8).join(', ')}${left.length > 8 ? '...' : ''} can help.`;
+}
+// On short screens, put the camera at the top so the progress fits below it
+function fitCamera() {
+  if ($('scan').classList.contains('live') && $('cam').getBoundingClientRect().bottom + 270 > innerHeight) $('cam').scrollIntoView({ block: 'start' });
 }
 // Keep the sheet being scanned in view, moving only the row of sheets and never the page
 let lastSheet = -1;
@@ -439,7 +443,7 @@ async function startCamera(deviceId) {
   video.srcObject = stream; await video.play().catch(() => {});
   if (me !== session) return;
   $('idle').hidden = true; $('tools').hidden = false; $('scan').classList.add('live');
-  if ($('cam').getBoundingClientRect().bottom + 270 > innerHeight) $('cam').scrollIntoView({ block: 'start' });
+  fitCamera();
   const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
   $('device').replaceChildren(...cams.map((d, i) => el('option', { value: d.deviceId, textContent: d.label || `Camera ${i + 1}` })));
   $('device').value = track.getSettings().deviceId; $('device').hidden = cams.length < 2;
@@ -516,19 +520,13 @@ async function readPhotos(list) {
 
 // ---------- install (hosted version only) ----------
 if (document.querySelector('link[rel=manifest]') && 'serviceWorker' in navigator) {
-  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-  const note = (t) => { $('note').textContent = `${t} Nothing is uploaded.`; };
   let ask;
   addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ask = e; $('install-go').hidden = false; });
   addEventListener('appinstalled', () => { $('install-go').hidden = true; });
   $('install-go').onclick = async () => { $('install-go').hidden = true; await ask?.prompt(); };
-    navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
-    navigator.storage?.persist?.().catch(() => {});
-    note(installed ? 'Installed and ready to use offline.'
-      : ios ? 'Works offline now. To keep it, tap Share, then Add to Home Screen, and open it there once while online.'
-        : 'Works offline now. Install it, or add it to your home screen, to keep it.');
-  }).catch(() => note('This browser could not save the app for offline use. Reload to try again, and avoid private browsing.'));
+    navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready)
+    .then(() => navigator.storage?.persist?.())
+    .catch(() => { $('note').textContent += ' This browser could not keep a copy for offline use.'; });
 }
 
 show(location.hash.startsWith('#scan') ? 'scan' : 'make');
