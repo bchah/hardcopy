@@ -3,7 +3,7 @@
 // over the whole page at random, so losing one area costs a little of everything instead of all of something.
 import { crc32 } from './core.js';
 export { rng } from './ldpc.js';
-import { rng, makeCode, encode, decode } from './ldpc.js';
+import { rng, makeCode, encode, decodeAll } from './ldpc.js';
 
 export const T = 48, MARK = 13; // squares between markers, and the width of a marker with its patterns
 // Everything here is printed on people's sheets: changing any number makes existing sheets unreadable
@@ -53,56 +53,59 @@ export function makePage(l, data, tag) {
   return grid;
 }
 // evidence per square (> 0 means dark) -> data, or null
-export function readPage(l, dark) {
-  const { N, K, blocks: BLOCKS, spots, flip, bytes: PAGE_BYTES } = l;
-  const per = K / 8 - 4, all = new Uint8Array(PAGE_BYTES + 2), llr = new Float32Array(N);
-  for (let b = 0; b < BLOCKS; b++) {
-    for (let i = 0; i < N; i++) { const j = i * BLOCKS + b, v = dark[spots[j]]; llr[i] = flip[j] ? v : -v; }
-    const w = decode(l.code(), llr); if (!w) return null;
-    const bytes = new Uint8Array(K / 8); for (let i = 0; i < K; i++) bytes[i >> 3] |= w[i] << (7 - (i & 7));
-    if (crc32(bytes.subarray(0, per)) !== new DataView(bytes.buffer).getUint32(per)) return null;
-    all.set(bytes.subarray(0, per), b * per);
-  }
-  return all.slice(2, 2 + all[0] * 256 + all[1]);
+export const readPage = (l, dark) => { const p = { got: [] }; readBlocks(l, dark, p); return joined(l, p.got); };
+// The blocks a page is made of are decoded one by one, and those that work out are kept: got[b] = data of block b, and
+// sure = 1 dark, -1 light for each of its squares. Returns what the code's checks say about the squares of the other
+// blocks, beyond what each square said itself (> 0 dark).
+export function readBlocks(l, dark, page, rounds = 100) {
+  const { N, K, blocks: B, spots, flip } = l, per = K / 8 - 4, todo = []; for (let b = 0; b < B; b++) if (!page.got[b]) todo.push(b);
+  const llrs = todo.map((b) => { const llr = new Float32Array(N); for (let i = 0, j = b; i < N; i++, j += B) { const v = dark[spots[j]]; llr[i] = flip[j] ? v : -v; } return llr; }), hint = new Float32Array(dark.length);
+  decodeAll(l.code(), llrs, rounds, true).forEach(({ bits, hint: h }, k) => {
+    const b = todo[k]; for (let i = 0, j = b; i < N; i++, j += B) { const v = Math.max(-20, Math.min(20, h[i])); hint[spots[j]] = flip[j] ? v : -v; }
+    if (!bits) return; const bytes = new Uint8Array(K / 8); for (let i = 0; i < K; i++) bytes[i >> 3] |= bits[i] << (7 - (i & 7));
+    if (crc32(bytes.subarray(0, per)) !== new DataView(bytes.buffer).getUint32(per)) return;
+    page.got[b] = bytes.subarray(0, per); page.sure ??= new Int8Array(dark.length); for (let i = 0, j = b; i < N; i++, j += B) page.sure[spots[j]] = bits[i] ^ flip[j] ? 1 : -1;
+  });
+  return hint;
 }
-// What a few rounds of the code's checks say about each square, beyond what the square said itself (> 0 dark)
-export function hints(l, dark) {
-  const { N, blocks: BLOCKS, spots, flip } = l, out = new Float32Array(dark.length), llr = new Float32Array(N), hint = new Float32Array(N);
-  for (let b = 0; b < BLOCKS; b++) {
-    for (let i = 0; i < N; i++) { const j = i * BLOCKS + b, v = dark[spots[j]]; llr[i] = flip[j] ? v : -v; }
-    decode(l.code(), llr, 10, hint);
-    for (let i = 0; i < N; i++) { const j = i * BLOCKS + b, v = Math.max(-20, Math.min(20, hint[i])); out[spots[j]] = flip[j] ? v : -v; }
-  }
-  return out;
+export function joined({ blocks, bytes }, got) { // all blocks -> data, or null
+  const all = new Uint8Array(bytes + 2); for (let b = 0; b < blocks; b++) { if (!got[b]) return null; all.set(got[b], b * got[b].length); }
+  return all.slice(2, 2 + all[0] * 256 + all[1]);
 }
 // How much of what is needed has been seen, 1 = in theory just enough
 export function evidence({ spots, K, N }, dark) {
-  let s = 0; for (const i of spots) { const a = Math.abs(dark[i]); s += a > 12 ? 1 : 1 - binary(1 / (1 + Math.exp(a))); }
+  let s = 0; for (const i of spots) s += told(dark[i]);
   return s / spots.length / (K / N);
 }
 // The same, for each cell between four markers: 0 = nothing seen, 1 = enough. Row by row, cols x rows numbers.
-export function cellProgress({ W, cols, rows, reserved, K, N }, dark) {
+export function cellProgress({ W, H, cols, rows, reserved, K, N }, dark) {
   const sum = new Float32Array(cols * rows), n = new Float32Array(cols * rows);
-  for (let i = 0; i < dark.length; i++) {
-    if (reserved[i]) continue; const x = i % W, c = Math.min(rows - 1, (((i - x) / W) / T) | 0) * cols + Math.min(cols - 1, (x / T) | 0), a = Math.abs(dark[i]);
-    n[c]++; sum[c] += a > 12 ? 1 : 1 - binary(1 / (1 + Math.exp(a)));
-  }
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0, r = Math.min(rows - 1, (y / T) | 0) * cols; x < W; x++, i++) if (!reserved[i]) { const c = r + Math.min(cols - 1, (x / T) | 0); n[c]++; sum[c] += told(dark[i]); }
   return Array.from(sum, (s, c) => Math.min(1, s / n[c] / (K / N)));
 }
 // How far to believe evidence: the factor that makes its certainty match how often the code's own checks hold.
 // A check fails only when an odd number of its squares are wrong, so the failures show how good the squares really are.
-export function trust(l, dark, most = 3000) {
-  const { blocks: B, spots, flip } = l, { m, start, vars } = l.code(), doubt = [], odd = [], size = [];
-  for (let c = 0; c < m * B && odd.length < most; c++) { // checks with every square seen
-    const b = c % B, r = (c / B) | 0, at = doubt.length; let s = 0;
-    for (let e = start[r]; e < start[r + 1]; e++) { const j = vars[e] * B + b, v = dark[spots[j]]; if (!v) { s = -1; break; } if (v > 0 === !flip[j]) s ^= 1; doubt.push(Math.abs(v) / 2); }
-    if (s < 0) doubt.length = at; else { odd.push(s); size.push(doubt.length - at); }
+// Uses the checks whose squares are clearest, as the others say little. Faint evidence tells nothing either way, and
+// then the factor stays near 1. Returns 0 when too little of the page is in view.
+const LEAN = 0.3; // how strongly to lean towards 1
+export const SURE = 12.5; // evidence above this comes from blocks already decoded, whose checks hold anyway
+export function trust(l, dark, most = 2000) {
+  const { blocks: B, spots, flip } = l, { m, start, vars } = l.code(), clear = [], which = [], odd = [];
+  for (let c = 0; c < m * B && which.length < 6 * most; c++) { // checks with every square seen
+    const b = c % B, r = (c / B) | 0; let p = 1, s = 0;
+    for (let e = start[r]; e < start[r + 1]; e++) { const j = vars[e] * B + b, v = dark[spots[j]]; if (!v) { p = -1; break; } if (v > 0 === !flip[j]) s ^= 1; const a = v < 0 ? -v : v; if (a > SURE) { p = -1; break; } if (a < 12) p *= HALVES[(a * 64) | 0]; }
+    if (p >= 0) { clear.push(p); which.push(c); odd.push(s); }
   }
-  if (odd.length < 300) return 0; // too little of the page in view to tell
-  const like = (a) => { let sum = 0, o = 0; for (let c = 0; c < odd.length; c++) { let p = 1; for (let e = size[c]; e; e--) p *= Math.tanh(a * doubt[o++]); sum += Math.log(odd[c] ? 1 - p : 1 + p); } return sum; };
+  if (which.length < 300) return 0;
+  const least = which.length > most ? Float64Array.from(clear).sort()[which.length - most] : 0, doubt = [], use = [], size = [];
+  which.forEach((c, i) => { if (clear[i] < least) return; const b = c % B, r = (c / B) | 0; use.push(odd[i]); size.push(start[r + 1] - start[r]); for (let e = start[r]; e < start[r + 1]; e++) doubt.push(Math.abs(dark[spots[vars[e] * B + b]]) / 2); });
+  const like = (a) => { let sum = -LEAN * Math.log(a) ** 2, o = 0; for (let c = 0; c < use.length; c++) { let p = 1; for (let e = size[c]; e; e--) p *= Math.tanh(a * doubt[o++]); sum += Math.log(use[c] ? 1 - p : 1 + p); } return sum; };
   let best = -Infinity, a = 0;
-  for (let t = 0.03; t < 5; t *= 1.5) { const s = like(t); if (s > best) { best = s; a = t; } }
-  for (const f of [0.85, 1.18, 0.92, 1.08]) { const s = like(a * f); if (s > best) { best = s; a *= f; } }
+  for (let t = 0.04; t < 5; t *= 1.8) { const s = like(t); if (s > best) { best = s; a = t; } else if (best > -Infinity && t > 1) break; }
+  for (const f of [0.76, 1.32, 0.87, 1.15, 0.94, 1.07]) { const s = like(a * f); if (s > best) { best = s; a *= f; } }
   return a;
 }
-const binary = (p) => (p <= 0 ? 0 : -(p * Math.log2(p) + (1 - p) * Math.log2(1 - p)));
+const HALVES = Float32Array.from({ length: 768 }, (_, i) => Math.tanh((i + 0.5) / 128)); // tanh(x / 2), 64 steps to 1
+// How much evidence a tells about its square, 0 to 1
+const TOLD = Float32Array.from({ length: 769 }, (_, i) => { const p = 1 / (1 + Math.exp(i / 64)); return 1 + p * Math.log2(p) + (1 - p) * Math.log2(1 - p); });
+const told = (a) => TOLD[Math.min(768, ((a < 0 ? -a : a) * 64 + 0.5) | 0)];
