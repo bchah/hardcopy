@@ -45,7 +45,7 @@ export function candidates(im, near = 0) { // near: pixels per square where the 
   const { width: w, height: h, data } = im, w1 = w + 1; if (sums[0].length < w1 * (h + 1)) sums = sums.map(() => new Int32Array(w1 * (h + 1)));
   const [I, J] = sums; I.fill(0, 0, w1); J.fill(0, 0, w1); // sums of brightness, and of its square, above and left of each pixel. They wrap round, but differences come out right
   for (let y = 0, p = 0, o = w1; y < h; y++) { I[o] = J[o] = 0; o++; for (let x = 0, r = 0, q = 0; x < w; x++, p++, o++) { const v = data[p]; r += v; q += v * v; I[o] = I[o - w1] + r; J[o] = J[o - w1] + q; } }
-  const found = [], groups = new Map(), from = (m) => Math.max(0, Math.round(Math.log(m / 1.3) / Math.log(1.25)) - 1);
+  const found = [], groups = new Map(), from = (m) => Math.max(0, Math.min(6, Math.round(Math.log(m / 1.3) / Math.log(1.25)) - 1)); // 6: the last group
   const first = [2, 4, 0, 6]; if (near) first.splice(0, 4, from(near), ...first.filter((k) => k !== from(near))); // first size of each group
   const make = (skip, only) => ({ without: make, // skip: leave out markers of parts already read. only: look for this size alone
     group(n) { // the n-th group, or null after the last. Strongest first
@@ -79,10 +79,13 @@ function blobs({ width: w, height: h }, I, J, m) {
 
 // ---------- step 2: join markers into a lattice, then ask all of them together where on which page they are ----------
 const FIT = 0.38; // how well the right page must match: in simulated shots the right size scores above 0.5, wrong ones below 0.27
-export function find(im, cand, names, least = FIT) { // returns { name, pos } or null. pos: marker number -> place in the picture
-  const weak = [], tried = new Set(), accept = ({ name, r, grid }) => { const rd = reader(name), pos = rd.grow(im, rd.place(grid, r)); return pos && rd.fit(im, pos) > least ? { name, pos } : null; };
+export function find(im, cand, names, least = FIT) { // returns { name, pos, fit } or null. pos: marker number -> place in the picture
+  const weak = [], tried = [], accept = ({ name, r, grid }) => { const rd = reader(name), pos = rd.grow(im, rd.place(grid, r)); const fit = pos ? rd.fit(im, pos) : -1; return fit > least ? { name, pos, fit } : null; };
   for (let n = 0, g; (g = cand.group(n)); n++) for (let k = 0; k < Math.min(16, g.all.length); k++) {
-    if (tried.has(g.all[k])) continue; const grid = (g.grids[k] ??= lattice(g.all, g.all[k])); if (grid.at.size < 5) continue; if (grid.at.size > 11) for (const p of grid.at.values()) tried.add(p.blob); // the same lattice again
+    const grid = (g.grids[k] ??= lattice(g.all, g.all[k])); if (grid.at.size < 5) continue;
+    // The same lattice again? Only if it has the same markers at the same pitch: a wrong one can run through many right markers
+    const { u, v } = grid.at.get(key(0, 0)), pitch = Math.hypot(...u) + Math.hypot(...v), marks = new Set([...grid.at.values()].map((p) => p.blob));
+    if (tried.some((t) => t.marks.size === marks.size && Math.abs(t.pitch / pitch - 1) < 0.15 && [...marks].every((b) => t.marks.has(b)))) continue; tried.push({ marks, pitch });
     for (const most of [12, 48]) { // a dozen markers mostly settle it
       let best = { r: { s: 0 } }, next = 0; for (const name of names) { const r = reader(name).locate(im, grid, most); next = Math.max(next, r.next, Math.min(r.s, best.r.s)); if (r.s > best.r.s) best = { name, r, grid }; }
       if (best.r.s > 1.5 * next && best.r.s > 0.4 * best.r.n) { const hit = accept(best); if (hit) return hit; break; }
@@ -187,12 +190,9 @@ function grow(im, from, sure = 0.45) {
   }
   return pos;
 }
-// If the page has hardly moved since the last picture: try a few of its markers where they were, then the rest
-function track(im, last) {
-  const ids = [...last.keys()].filter((_, i, a) => (i * 8) % a.length < 8); let ok = 0;
-  for (const i of ids) { const h = localMap(last, i), r = h && refine(im, h, i, 1.5); if (r && r.s > 0.6) ok++; }
-  return ok > ids.length * 0.6 ? grow(im, last, 0.6) : null;
-}
+// Look for the page where it was in the last picture. As the camera moves in or turns, only the middle ones of its
+// markers are still near their places, so a few that match will do, and the rest follow from them
+const track = (im, last) => grow(im, last, 0.6);
 const follow = (im, last, cand) => (last && track(im, last)) ?? find(im, cand ?? candidates(im), [l.name], -1)?.pos ?? null;
 // How well the place patterns alone match, about 0 for the wrong page size and up to 1. The solid marker centres look
 // the same on every size, so they are left out.
@@ -216,23 +216,26 @@ function localMap(pos, n, count = 8) { // from the nearest known markers
 }
 
 // ---------- step 4: how bright is each square? ----------
-// Brightness of each square against its surroundings (z, < 0 dark), which squares were in view, and the page tag
-const S = T + 13, P = 5, Q = S + 2 * P, Q1 = Q + 1, G = new Float32Array(Q * Q), INSIDE = new Uint8Array(Q * Q), I = new Float64Array(Q1 * Q1), J = new Float64Array(Q1 * Q1);
+// Brightness of each square against its surroundings (z, < 0 dark), which squares were in view, and the page tag.
+// The surroundings are wide, as the mean over a few squares holds much of the pattern itself once it is blurred: taking
+// that away would be a mistake that is the same in every picture, so that no number of them could make up for it.
+const G = new Float32Array(W * H), W1 = W + 1, [SUM, SQ] = [0, 1].map(() => new Float64Array(W1 * (H + 1))), CNT = new Int32Array(W1 * (H + 1));
+function mean(M, x, y, R) { // over the squares in view up to R away
+  const l = x > R ? x - R : 0, r = x + R < W ? x + R + 1 : W, t = (y > R ? y - R : 0) * W1, b = (y + R < H ? y + R + 1 : H) * W1; return (M[b + r] - M[t + r] - M[b + l] + M[t + l]) / (CNT[b + r] - CNT[t + r] - CNT[b + l] + CNT[t + l]);
+}
 function measure(im, pos) {
   const z = new Float32Array(W * H), seen = new Uint8Array(W * H), tagSum = new Float32Array(48); let cells = 0;
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     const n0 = r * C1 + c, ids = [n0, n0 + 1, n0 + C1, n0 + C1 + 1], have = ids.filter((i) => pos.has(i)).length; if (have < 2) continue;
     const x0 = c * T, y0 = r * T, h = have === 4 ? homography(ids.map((i) => CENTRE[i]), ids.map((i) => pos.get(i))) : localMap(pos, ids.find((i) => !pos.has(i)), 6); if (!h) continue;
-    const qw = (c < COLS - 1 ? T : S) + 2 * P, qh = (r < ROWS - 1 ? T : S) + 2 * P; let any = 0; // cells overlap along markers' edges: the first cell on each square answers for it
-    for (let y = 0; y < qh; y++) for (let x = 0, v = y0 + y - P + 0.5, u = x0 - P + 0.5, o = y * Q; x < qw; x++, u++, o++) { const w = h[6] * u + h[7] * v + h[8], a = (h[0] * u + h[1] * v + h[2]) / w, b = (h[3] * u + h[4] * v + h[5]) / w; G[o] = at(im, a, b); any += INSIDE[o] = a > 2 && b > 2 && a < im.width - 2 && b < im.height - 2 ? 1 : 0; }
-    if (any < qw * qh * 0.15) continue; cells++;
-    for (let y = 0; y < qh; y++) for (let x = 0, s = 0, t = 0, o = y * Q, i = (y + 1) * Q1 + 1; x < qw; x++, o++, i++) { const v = G[o]; s += v; t += v * v; I[i] = I[i - Q1] + s; J[i] = J[i - Q1] + t; }
-    const box = (M, i) => M[i + 11 * Q1 + 11] - M[i + 11] - M[i + 11 * Q1] + M[i];
-    for (let y = 0; y < qh - 2 * P; y++) for (let x = 0, o = (y + P) * Q + P, i = y * Q1, p = (y0 + y) * W + x0; x < qw - 2 * P; x++, o++, i++, p++) {
-      if (!INSIDE[o]) continue; const m = box(I, i) / 121; z[p] = (G[o] - m) / (Math.sqrt(Math.max(0, box(J, i) / 121 - m * m)) + 3); seen[p] = 1;
-    }
+    const w = c < COLS - 1 ? T : W - x0, e = r < ROWS - 1 ? T : H - y0; let any = 0; // cells overlap along markers' edges: the first cell on each square answers for it
+    for (let y = 0; y < e; y++) for (let x = 0, v = y0 + y + 0.5, u = x0 + 0.5, p = (y0 + y) * W + x0; x < w; x++, u++, p++) { const q = h[6] * u + h[7] * v + h[8], a = (h[0] * u + h[1] * v + h[2]) / q, b = (h[3] * u + h[4] * v + h[5]) / q; if (a > 2 && b > 2 && a < im.width - 2 && b < im.height - 2) { G[p] = at(im, a, b); seen[p] = 1; any++; } }
+    if (any < w * e * 0.15) { for (let y = 0; y < e; y++) seen.fill(0, (y0 + y) * W + x0, (y0 + y) * W + x0 + w); } else cells++;
   }
-  for (const n of pos.keys()) { const [nx, ny] = nodeAt(n); TAG_RING.forEach(([x, y], j) => { tagSum[j] -= z[(ny + y) * W + nx + x]; }); }
+  for (let y = 0, p = 0; y < H; y++) for (let x = 0, s = 0, t = 0, n = 0, i = (y + 1) * W1 + 1; x < W; x++, p++, i++) { if (seen[p]) { const v = G[p]; s += v; t += v * v; n++; } SUM[i] = SUM[i - W1] + s; SQ[i] = SQ[i - W1] + t; CNT[i] = CNT[i - W1] + n; }
+  for (let y = 0, p = 0; y < H; y++) for (let x = 0; x < W; x++, p++) if (seen[p]) { const m = mean(SUM, x, y, 16); z[p] = (G[p] - m) / (Math.sqrt(Math.max(0, mean(SQ, x, y, 16) - m * m)) + 3); }
+  // the tag against its near surroundings, as the marker inside throws its light and shade on it
+  for (const n of pos.keys()) { const [nx, ny] = nodeAt(n); TAG_RING.forEach(([x, y], j) => { const u = nx + x, v = ny + y; if (seen[v * W + u]) tagSum[j] -= G[v * W + u] - mean(SUM, u, v, 3); }); }
   const tags = TAGS.map((t) => { let s = 0; for (let i = 0; i < 48; i++) s += tagSum[i] * t[i]; return s; }), top = Math.max(...tags), tag = tags.indexOf(top); tags[tag] = -Infinity;
   return { z, seen, cells, tag, margin: top / Math.max(1e-6, Math.max(...tags)) };
 }

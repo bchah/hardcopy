@@ -5,7 +5,7 @@ import { detector, MOST } from './detect.js';
 import { toGray } from './rescue.js';
 const NAMES = Object.keys(LAYOUTS);
 const NEED = 1.07; // decoding takes a little more than what is enough in theory
-let last = null; // { name, pos }: where the page was last seen
+let last = null, blind = 0; // { name, pos }: where the page was last seen, and for how many pictures it has not been
 const open = new Map(), done = new Map(); // by layout and page tag
 
 // Two pages can share a tag, so check that new evidence agrees with what is already known. one(i), value(i): > 0 dark
@@ -32,7 +32,9 @@ function read(im, photo) {
     const hit = areas.length ? find(im, cand.without((p) => areas.some((a) => a(p)), photo ? 0 : scale(areas.pos)), ['tiny']) : (last && find(im, cand, [last.name])) ?? find(im, cand, NAMES);
     if (hit) { areas.push(around(hit.pos)); areas.pos = hit.pos; } return hit;
   };
-  const was = last && reader(last.name).track(im, last.pos); if (was && most({ name: last.name, pos: was })) { hits = [{ name: last.name, pos: was }]; areas.push(around(was)); areas.pos = was; }
+  // Followed by its markers alone, a page that has moved by one marker looks the same: see that the patterns around them fit
+  const pos = last && reader(last.name).track(im, last.pos), was = pos && { name: last.name, pos, fit: reader(last.name).fit(im, pos) };
+  if (was?.fit > 0.2 && most(was)) { hits = [was]; areas.push(around(pos)); areas.pos = pos; }
   for (let k = 0, more = true; k < 6 && pages.length < 4; k++) {
     if (!hits.length && more) { let hit; do { hit = look(); if (hit) hits.push(hit); } while (hit && hits.length < 4 && (photo ? hit.name === 'tiny' : !most(hit))); more = !!hit; hits.sort((a, b) => b.pos.size - a.pos.size); }
     const hit = hits.shift(); if (!hit) break;
@@ -40,7 +42,7 @@ function read(im, photo) {
     if (!next || (page && !page.bytes)) next = hit;
     if (hit.name !== 'tiny' || (page && !page.bytes && !photo)) break;
   }
-  last = next ?? last; return pages;
+  blind = next ? 0 : blind + 1; last = next ?? (blind > 5 ? null : last); return pages;
 }
 function use(im, hit, keys) {
   const l = layout(hit.name), rd = reader(hit.name), s = rd.measure(im, hit.pos), key = `${hit.name}-${s.tag}`, rough = (i) => -2 * s.z[i];
@@ -52,21 +54,22 @@ function use(im, hit, keys) {
   keys.add(key);
   for (const d of done.get(key) ?? []) if (agrees(l, rough, (i) => ((d.bits[i >> 3] >> (i & 7)) & 1 ? 1 : -1))) return { ...info, cells: info.cells.fill(1), quality: 1, have: 1, bytes: d.bytes };
   let p = open.get(key); if (p && !agrees(l, rough, (i) => p.dark[i])) { if (!p.odd) { p.odd = true; return info; } p = null; } // twice running: this is another page
-  p ??= { pics: [], dark: new Float32Array(l.W * l.H), have: 0, best: 0, got: [], sure: null, passed: 0 }; p.odd = false;
-  open.delete(key); open.set(key, p); if (open.size > 6) open.delete(open.keys().next().value);
-  const D = detector(hit.name), pic = { ...D.picture(s), fit: rd.fit(im, hit.pos) }, state = () => ({ ...info, cells: p.cells ?? info.cells, have: Math.min(0.99, p.best / NEED) });
-  // Much more blurred than the pictures at hand: not worth the time, unless that is all there is
-  if (p.pics.length > 2 && pic.fit < 0.8 * Math.max(...p.pics.map((v) => v.fit)) && p.passed++ < 4) return { ...state(), quality: 0.1 };
+  p ??= { name: hit.name, pics: [], use: [], blur: [], dark: new Float32Array(l.W * l.H), have: 0, best: 0, got: [], sure: null, passed: 0, tried: 0, waits: 0 }; p.odd = false;
+  open.delete(key); open.set(key, p); if (open.size > 16) open.delete(open.keys().next().value);
+  for (const o of [...open.values()].slice(0, -4)) if (o.pics.length > 2) Object.assign(o, detector(o.name).merge(o, 2)); // to save memory
+  const D = detector(hit.name), pic = { ...D.picture(s), fit: hit.fit }, state = () => ({ ...info, cells: p.cells ?? info.cells, have: Math.min(0.99, p.best / NEED) });
+  // Much more blurred than the pictures at hand: not worth the time, unless that is all there is or it shows something new
+  if (p.pics.length > 2 && pic.fit < 0.8 * Math.max(...p.pics.map((v) => v.fit)) && p.passed < 4) { let news = 0; for (const i of l.spots) if (s.seen[i] && !p.dark[i]) news++; if (news < 0.02 * l.spots.length) { p.passed++; return { ...state(), quality: 0.1 }; } }
   p.passed = 0; info.quality = add(l, D, p, pic);
   let bytes = null, dark = p.dark, e = p.have, n = 0; const show = () => { if (e > p.best) { p.best = e; p.cells = cellProgress(l, dark); } }; show();
   // Nearly there: decode what can be, then look at the pictures again with the code's view of every square standing in
   // for its neighbours, for as long as that gets somewhere
-  if (p.pics.includes(pic)) for (let k = 0, was = 0; k < 10 && e > 0.85 && e > was + 0.012; k++) {
+  if (p.have > p.tried || p.waits++ % 3 === 2) for (let k = 0, was = 0; k < 10 && e > 0.85 && e > was + 0.012; k++) {
     const hint = readBlocks(l, dark, p); if ((bytes = joined(l, p.got))) break; was = e;
     dark = D.detect(p.pics, { start: dark, hint: hint.map((v) => 0.7 * v), sure: p.sure }, 2).dark; e = evidence(l, dark);
     const blocks = p.got.filter(Boolean).length; if (blocks > n) { n = blocks; show(); } // otherwise the gain is partly the code agreeing with itself
   }
-  if (!bytes) return state();
+  p.tried = Math.max(p.tried, p.have); if (!bytes) return state();
   const grid = makePage(l, bytes, s.tag), bits = new Uint8Array((grid.length >> 3) + 1); grid.forEach((v, i) => { bits[i >> 3] |= v << (i & 7); });
   open.delete(key); done.set(key, [...(done.get(key) ?? []), { bits, bytes }]);
   return { ...info, cells: info.cells.fill(1), have: 1, bytes };
@@ -75,10 +78,11 @@ function use(im, hit, keys) {
 // against noise but hurt against blur, so when a good one arrives see if it does better without them. That is also the
 // way out if they were wrong. Returns how much is owed to the new one.
 function add(l, D, p, pic) {
-  const judge = (pics) => { const { dark, use } = D.detect(pics, { sure: p.sure }); return { pics, dark, use, have: evidence(l, dark) }; };
-  let r = judge([...p.pics, pic]); const top = Math.max(...r.use), part = r.use.at(-1) / top, strong = r.pics.filter((_, i) => r.use[i] > 0.66 * top);
+  const judge = (pics) => { const r = D.detect(pics, { sure: p.sure }); return { ...r, pics, have: evidence(l, r.dark) }; };
+  let r = judge([...(p.pics.length < MOST ? p.pics : D.merge(p, MOST - 1).pics), pic]);
+  const each = r.use.map((u, i) => u / r.pics[i].n), top = Math.max(...each), part = each.at(-1) / top, strong = r.pics.filter((_, i) => each[i] > 0.66 * top);
   if (part > 0.9 && strong.length < r.pics.length) { const s = judge(strong); if (s.have > r.have) r = s; }
-  if (r.have > p.have - 0.01) { p.pics = r.pics; if (r.have > p.have) { p.dark = r.dark; p.have = r.have; } if (p.pics.length >= MOST) p.pics = p.pics.filter((_, i) => i !== r.use.indexOf(Math.min(...r.use))); }
+  if (r.have > p.have - 0.01) { p.pics = r.pics; p.use = r.use; p.blur = r.blur; if (r.have > p.have) { p.dark = r.dark; p.have = r.have; } }
   else p.have -= 0.02; // claims that every new picture speaks against do not stand for ever
   return r.have * part;
 }

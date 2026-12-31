@@ -63,12 +63,12 @@ test('the checks say how far evidence can be believed', () => {
   for (let k = 0; k < 6; k++) { const a = trust(l, claim(0.4)); assert.ok(a > 0.05 && a < 0.35, `${a}`); } // right is 0.1, but so few checks hold more than half the time that it cannot be told closely
   assert.equal(trust(l, claim(0.1).fill(0, 0, l.W * l.H * 0.6)), 0); // too little in view to tell
 });
-// A camera picture: a little tilted, out of focus by `blur` pixels, with noise
-function picture(l, grid, { w, h, blur, shift, seed }) {
-  const r = rng(seed), sharp = new Float32Array(w * h), mid = new Float32Array(w * h), data = new Uint8Array(w * h), m = Math.min(w / l.W, h / l.H) * 0.9, k = [];
+// A camera picture: a little tilted, out of focus by `blur` pixels, with noise. m: pixels per square, else all is in view
+function picture(l, grid, { w, h, blur, shift, drop = 0, seed, m = Math.min(w / l.W, h / l.H) * 0.9 }) {
+  const r = rng(seed), sharp = new Float32Array(w * h), mid = new Float32Array(w * h), data = new Uint8Array(w * h), k = [];
   for (let i = -4; i <= 4; i++) k.push(Math.exp((-i * i) / (2 * blur * blur))); const ks = k.reduce((a, b) => a + b);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) {
-    const X = (x + i / 2 + 0.25 - w / 2 - shift) / m, Y = (y + j / 2 + 0.25 - h / 2) / m, q = 1 + 0.06 * Y / l.H, u = Math.floor(X / q + l.W / 2), v = Math.floor(Y / q + l.H / 2);
+    const X = (x + i / 2 + 0.25 - w / 2 - shift) / m, Y = (y + j / 2 + 0.25 - h / 2 - drop) / m, q = 1 + 0.06 * Y / l.H, u = Math.floor(X / q + l.W / 2), v = Math.floor(Y / q + l.H / 2);
     sharp[y * w + x] += (u >= 0 && v >= 0 && u < l.W && v < l.H && grid[v * l.W + u] ? 45 : 215) / 4;
   }
   const at = (a, x, y) => a[Math.min(h - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))];
@@ -93,6 +93,31 @@ test('another page with the same tag is told apart, and a finished one is known 
   for (let k = 0; k < 4; k++) { [page] = look(shot(ga, 1, 9 + k)); if (page.bytes) break; } assert.deepEqual(page.bytes, a);
   assert.deepEqual(look(shot(gb, 1.4, 20))[0].bytes, b); // even from a picture too blurred to read by itself
 });
+test('a page read in halves, the second half softer', async () => {
+  const l = layout('easy'), look = await camera(), data = Uint8Array.from({ length: l.bytes }, rngByte(41)), grid = makePage(l, data, 7), half = (top, blur, k) => picture(l, grid, { w: 640, h: 400, m: 2.3, blur, shift: 3 * Math.sin(k), drop: (top ? 0.25 : -0.25) * 2.3 * l.H, seed: k }); let page;
+  for (let k = 0; k < 9; k++) assert.ok(!look(half(true, 0.8, k), !k)[0]?.bytes);
+  for (let k = 9; k < 13 && !page?.bytes; k++) [page] = look(half(false, 1.2, k)); assert.deepEqual(page?.bytes, data);
+});
+test('a sheet is followed while the camera moves in, and after that the next one is found', async () => {
+  const l = layout('easy'), look = await camera(), [a, b] = [9, 10].map((tag) => makePage(l, Uint8Array.from({ length: l.bytes }, rngByte(tag)), tag));
+  for (let m = 5.6, k = 0; m < 8.2; m *= 1.04, k++) assert.equal(look(picture(l, a, { w: 1000, h: 1000, m, blur: 1, shift: 0, seed: k }), !k)[0]?.tag, 9, `${m} pixels per square`);
+  assert.equal(look(picture(l, b, { w: 480, h: 640, blur: 0.8, shift: 0, seed: 2 }))[0]?.tag, 10);
+});
+test('part of a page is found among blobs that also join up wrongly', async () => {
+  const l = layout('easy'), look = await camera(), grid = makePage(l, Uint8Array.from({ length: l.bytes }, rngByte(41)), 7); let found = 0;
+  for (let k = 0; k < 16; k++) if (look(picture(l, grid, { w: 640, h: 640, m: 2.3, blur: 1.2, shift: 12 * Math.sin(k), drop: -0.25 * 2.3 * l.H, seed: k }), true)[0]?.tag === 7) found++;
+  assert.ok(found >= 14, `${found} of 16`);
+});
+test('merging pictures loses little of what they told', () => {
+  const l = layout('easy'), grid = makePage(l, Uint8Array.from({ length: l.bytes }, rngByte(12)), 5), rd = reader('easy'), D = detector('easy'); let pos;
+  const pics = [0, 1, 2, 3].map((k) => { const im = picture(l, grid, { w: 480, h: 640, blur: 1.5, shift: k, seed: k + 40 }); pos = rd.follow(im, pos); return D.picture(rd.measure(im, pos)); });
+  const tells = (pics) => evidence(l, D.detect(pics).dark), all = D.detect(pics), two = D.merge({ pics, use: all.use, blur: all.blur }, 2).pics; assert.equal(two.length, 2); assert.equal(two[0].n + two[1].n, 4);
+  assert.ok(tells(two) > 0.95 * tells(pics) && tells(two) > 1.05 * tells(pics.slice(0, 1)), `${tells(two)} ${tells(pics)}`);
+});
+test('a page that moves by exactly one marker is not taken for one that has stayed', async () => {
+  const l = layout('easy'), look = await camera(), data = Uint8Array.from({ length: l.bytes }, rngByte(43)), grid = makePage(l, data, 3), at = (shift, blur, seed) => picture(l, grid, { w: 640, h: 760, m: 2.3, blur, shift, seed });
+  assert.ok(!look(at(0, 2.2, 1), true)[0].bytes); assert.deepEqual(look(at(48.2 * 2.3, 0.9, 2))[0].bytes, data);
+});
 test('of several parts on a sheet, the one that shows most is read first', async () => {
   const l = layout('tiny'), look = await camera(), m = 2.6, gap = 11, w = 1440, h = 2060, data = new Uint8Array(w * h).fill(210), want = [31, 32].map((s) => Uint8Array.from({ length: l.bytes }, rngByte(s))), grids = want.map((d, i) => makePage(l, d, 60 + i));
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = Math.floor((y - 60) / m), u = Math.floor(x / m), k = u < 100 ? 0 : 1, c = k ? u - 100 - gap : u + l.W - 100; if (v >= 0 && v < l.H && c >= 0 && c < l.W && grids[k][v * l.W + c]) data[y * w + x] = 45; }
@@ -100,10 +125,10 @@ test('of several parts on a sheet, the one that shows most is read first', async
 });
 test('pictures too poor by themselves are read together, the same with and without WebAssembly', () => {
   const l = layout('easy'), data = Uint8Array.from({ length: l.bytes }, rngByte(12)), grid = makePage(l, data, 5), rd = reader('easy'), D = detector('easy'), P = build(l, true); let pos;
-  const pics = [0, 1, 2, 3].map((k) => { const im = picture(l, grid, { w: 480, h: 640, blur: 1.35, shift: k, seed: k + 40 }); pos = rd.follow(im, pos); return D.picture(rd.measure(im, pos)); });
+  const pics = [0, 1, 2, 3].map((k) => { const im = picture(l, grid, { w: 480, h: 640, blur: 1.5, shift: k, seed: k + 40 }); pos = rd.follow(im, pos); return D.picture(rd.measure(im, pos)); });
   const read = (pics) => { const page = { got: [] }; readBlocks(l, D.detect(pics).dark, page); return joined(l, page.got); };
   const alone = evidence(l, D.detect(pics.slice(0, 1)).dark), all = evidence(l, D.detect(pics).dark); assert.ok(alone < 1 && all > alone * 1.08, `${alone} ${all}`); assert.deepEqual(read(pics), data);
-  const a = D.detect(pics.slice(0, 2)).dark, b = P.detect(pics.slice(0, 2)).dark; assert.ok(a.every((v, i) => Math.abs(v - b[i]) < 0.05));
+  const a = D.detect(pics.slice(0, 2), {}, 3).dark, b = P.detect(pics.slice(0, 2), {}, 3).dark; assert.ok(a.every((v, i) => Math.abs(v - b[i]) < 0.05));
 });
 test('a block that has been read is kept', () => {
   const l = layout('dense'), data = Uint8Array.from({ length: l.bytes }, rngByte(3)), grid = makePage(l, data, 1), page = { got: [] };

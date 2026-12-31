@@ -108,4 +108,4 @@ export function trust(l, dark, most = 2000) {
 const HALVES = Float32Array.from({ length: 768 }, (_, i) => Math.tanh((i + 0.5) / 128)); // tanh(x / 2), 64 steps to 1
 // How much evidence a tells about its square, 0 to 1
 const TOLD = Float32Array.from({ length: 769 }, (_, i) => { const p = 1 / (1 + Math.exp(i / 64)); return 1 + p * Math.log2(p) + (1 - p) * Math.log2(1 - p); });
-const told = (a) => TOLD[Math.min(768, ((a < 0 ? -a : a) * 64 + 0.5) | 0)];
+export const told = (a) => TOLD[Math.min(768, ((a < 0 ? -a : a) * 64 + 0.5) | 0)];
