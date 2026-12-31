@@ -376,7 +376,7 @@ function say(text, good) {
 }
 function finish(s) {
   s.output = { busy: true };
-  const live = !!stream, me = ++session; // stops reading, but lets the last page finish its ripple before the camera closes
+  const live = closing = !!stream, me = ++session; // stops reading, but lets the last page finish its ripple before the camera closes
   const shown = live ? new Promise((r) => setTimeout(r, FINISH)).then(() => { if (me === session) stopCamera(); }) : null;
   if (!live) stopCamera();
   if (shown) shown.then(() => { if (current === s) drawSlices(); }); else drawSlices();
@@ -454,11 +454,11 @@ function drawResult() {
       el('ul', { className: 'files' }, ...o.files.slice(0, 500).map((x) => el('li', {}, el('span', { className: 'n', textContent: x.path }), el('span', { className: 'z', textContent: fmt(x.data.length) }), link(x.data, x.path, 'Save')))));
   }
 }
-$('reset').onclick = () => { sets.clear(); current = null; $('progress').hidden = $('sets').hidden = $('result').hidden = true; $('scan-note').textContent = $('scan-err').textContent = ''; };
+$('reset').onclick = () => { if (closing) stopCamera(); sets.clear(); current = null; $('progress').hidden = $('sets').hidden = $('result').hidden = true; $('scan-note').textContent = $('scan-err').textContent = ''; };
 
 // ---------- scan: camera ----------
 const overlay = createOverlay($('overlay'), $('video'));
-let stream = null, session = 0, audio = null, soundOn = true, lock = null;
+let stream = null, closing = false, session = 0, audio = null, soundOn = true, lock = null;
 function tick() {
   navigator.vibrate?.(25);
   if (!soundOn || !audio) return;
@@ -467,7 +467,7 @@ function tick() {
   o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.1);
 }
 function stopCamera() {
-  session++; stream?.getTracks().forEach((t) => t.stop()); stream = null;
+  session++; stream?.getTracks().forEach((t) => t.stop()); stream = null; closing = false;
   $('video').srcObject = null; $('seen').hidden = true; $('scan').classList.remove('live'); $('idle').hidden = false; $('tools').hidden = true;
   overlay.stop();
   lock?.release().catch(() => {}); lock = null;
@@ -537,6 +537,7 @@ async function loop(me) {
       if (page.quality > 0.15) faint = 0; else faint ||= now;
       if (page.bytes) continue;
       reading = true; progressOf(page);
+      if (!page.have && was > 0 && now - faint < 1500) continue; // one unclear picture says nothing about progress
       if (page.have !== was) { was = page.have; stall = now; }
       say((faint && now - faint > 1500) || now - stall > 6000 ? 'Hold still, or move closer' : `Reading: ${Math.round(page.have * 100)}%`, false);
     }

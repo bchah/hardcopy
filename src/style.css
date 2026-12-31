@@ -62,7 +62,7 @@ progress{width:100%;accent-color:var(--ink)}
 .mini{background:var(--paper);padding:8px 8px 4px;width:92px}
 .mini i{display:grid;gap:3px}
 .mini b{position:relative;overflow:hidden;aspect-ratio:1;background:var(--desk2);border:1px solid transparent}
-.mini b::before{content:"";position:absolute;inset:0;background:var(--mark);transform:scaleY(var(--f,0));transform-origin:bottom;transition:transform .5s ease-out}
+.mini b::before{content:"";position:absolute;inset:0;background:var(--mark);opacity:.55;transform:scaleY(var(--f,0));transform-origin:bottom;transition:transform .5s ease-out}
 .mini b.got{background:var(--mark);border-color:var(--dark)}
 .mini b.pop{animation:pop .4s ease-out}
 @keyframes pop{40%{transform:scale(1.12)}}
