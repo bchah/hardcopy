@@ -77,8 +77,8 @@ test('a blurred sheet is read from a few pictures, and progress is honest until 
   const l = layout('easy'), data = Uint8Array.from({ length: l.bytes }, rngByte(12)), grid = makePage(l, data, 5); let reply;
   globalThis.self = { postMessage: (m) => { reply = m; } }; await import('../src/pages.js');
   const show = (k, blur) => { const g = picture(l, grid, { w: 480, h: 640, blur, shift: k * 3, seed: k + 1 }), rgba = new Uint8ClampedArray(g.data.length * 4); g.data.forEach((v, i) => rgba.fill(v, i * 4, i * 4 + 4)); self.onmessage({ data: { id: k, image: { ...g, data: rgba }, fresh: !k } }); return reply.pages[0]; };
-  for (let k = 0; k < 3; k++) { const { have } = show(k, 2.2); assert.ok(have < 0.9, `claims ${have} from pictures too blurred to read`); }
+  for (let k = 0; k < 3; k++) { const { have, cells, nodes, marks } = show(k, 2.2); assert.equal(cells.length, l.cols * l.rows); assert.equal(nodes.length, marks.length); assert.ok(cells.every((c) => c > 0 && c < 1)); assert.ok(have < 0.9, `claims ${have} from pictures too blurred to read`); }
   let page; for (let k = 3; k < 6 && !page?.bytes; k++) page = show(k, 1.3);
-  assert.deepEqual(page.bytes, data);
+  assert.deepEqual(page.bytes, data); assert.ok(page.cells.every((c) => c === 1));
 });
 const rngByte = (s) => { const r = rng(s); return () => r() * 256; };

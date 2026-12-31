@@ -80,6 +80,15 @@ export function evidence({ spots, K, N }, dark) {
   let s = 0; for (const i of spots) { const a = Math.abs(dark[i]); s += a > 12 ? 1 : 1 - binary(1 / (1 + Math.exp(a))); }
   return s / spots.length / (K / N);
 }
+// The same, for each cell between four markers: 0 = nothing seen, 1 = enough. Row by row, cols x rows numbers.
+export function cellProgress({ W, cols, rows, reserved, K, N }, dark) {
+  const sum = new Float32Array(cols * rows), n = new Float32Array(cols * rows);
+  for (let i = 0; i < dark.length; i++) {
+    if (reserved[i]) continue; const x = i % W, c = Math.min(rows - 1, (((i - x) / W) / T) | 0) * cols + Math.min(cols - 1, (x / T) | 0), a = Math.abs(dark[i]);
+    n[c]++; sum[c] += a > 12 ? 1 : 1 - binary(1 / (1 + Math.exp(a)));
+  }
+  return Array.from(sum, (s, c) => Math.min(1, s / n[c] / (K / N)));
+}
 // How far to believe evidence: the factor that makes its certainty match how often the code's own checks hold.
 // A check fails only when an odd number of its squares are wrong, so the failures show how good the squares really are.
 export function trust(l, dark, most = 3000) {

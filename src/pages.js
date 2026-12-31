@@ -1,5 +1,5 @@
 // Reads full-page sheets in a worker. Evidence from every picture is kept per page until that page can be rebuilt.
-import { LAYOUTS, layout, evidence, trust, hints, readPage, makePage } from './page.js';
+import { LAYOUTS, layout, evidence, cellProgress, trust, hints, readPage, makePage } from './page.js';
 import { reader, candidates } from './read.js';
 import { toGray } from './rescue.js';
 const NAMES = Object.keys(LAYOUTS), FIT = 0.38; // in simulated shots the right size scores above 0.5, wrong ones below 0.27
@@ -41,11 +41,13 @@ function read(im, photo) {
 }
 function use(im, hit, keys) {
   const l = layout(hit.name), rd = reader(hit.name), s = rd.measure(im, hit.pos), key = `${hit.name}-${s.tag}`, rough = (i) => -2 * s.z[i];
-  const info = { marks: [...hit.pos.values()].map((p) => p.map(Math.round)), quality: 0, have: 0 };
+  // For the app to draw with. nodes: which marker each of marks is, counted row by row with cols + 1 to a row.
+  // key: the same for every picture of one page. cells: how far each cell between markers has been read, 0 to 1.
+  const info = { key, layout: hit.name, tag: s.tag, cols: l.cols, rows: l.rows, nodes: [...hit.pos.keys()], marks: [...hit.pos.values()].map((p) => p.map(Math.round)), cells: Array(l.cols * l.rows).fill(0), quality: 0, have: 0 };
   if (s.margin < 1.15) return info;
   if (keys.has(key)) return null; // another piece of a part already read from this picture
   keys.add(key);
-  for (const d of done.get(key) ?? []) if (agrees(l, rough, (i) => ((d.bits[i >> 3] >> (i & 7)) & 1 ? 1 : -1))) return { ...info, quality: 1, have: 1, bytes: d.bytes };
+  for (const d of done.get(key) ?? []) if (agrees(l, rough, (i) => ((d.bits[i >> 3] >> (i & 7)) & 1 ? 1 : -1))) return { ...info, cells: info.cells.fill(1), quality: 1, have: 1, bytes: d.bytes };
   let p = open.get(key);
   if (p && !agrees(l, rough, (i) => p.dark[i])) p = null;
   const one = rd.detect(s, p?.dark), old = p; info.quality = evidence(l, one);
@@ -61,10 +63,10 @@ function use(im, hit, keys) {
     now = rd.detect(s, hint, 2); const e = evidence(l, now); if (e < was + 0.02) break; // no longer getting anywhere
     was = e; bytes = readPage(l, now);
   }
-  if (!bytes) return { ...info, have: Math.min(0.99, p.have) };
+  if (!bytes) return { ...info, cells: cellProgress(l, p.dark), have: Math.min(0.99, p.have) };
   const grid = makePage(l, bytes, s.tag), bits = new Uint8Array((grid.length >> 3) + 1); grid.forEach((v, i) => { bits[i >> 3] |= v << (i & 7); });
   open.delete(key); done.set(key, [...(done.get(key) ?? []), { bits, bytes }]);
-  return { ...info, have: 1, bytes };
+  return { ...info, cells: info.cells.fill(1), have: 1, bytes };
 }
 self.onmessage = ({ data: { id, image, fresh, photo } }) => {
   if (fresh) last = null;
