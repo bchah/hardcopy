@@ -2,6 +2,7 @@ import { zipSync } from 'fflate';
 import * as C from './core.js';
 import { PAPERS, DENSITIES, PAGES, shardMax, sheetOps, guidePages, drawPage, Pdf } from './sheets.js';
 import { LOCK_OVERHEAD } from './lock.js';
+import { createOverlay, FINISH } from './overlay.js';
 import scanSource from 'worker:scan';
 import pageSource from 'worker:pages';
 import jobSource from 'worker:jobs';
@@ -278,10 +279,31 @@ function accept(h) { // a parsed code or page -> 'new' | 'seen' | null
   const s = sets.get(h.key), fresh = !s.output && s.add(h);
   if (current !== s && (fresh || !current)) { current = s; drawSlices(); }
   if (!fresh) return 'seen';
-  $('slices').querySelector(`[data-i="${h.index}"]`)?.classList.add('got');
+  const tile = tileOf(h.index); tile?.style.removeProperty('--f'); tile?.classList.add('got', 'pop');
   updateProgress();
   if (s.complete) finish(s);
   return 'new';
+}
+const tileOf = (i) => $('slices').querySelector(`[data-i="${i}"]`);
+// Every page carries a small tag, which places it on its sheet before it has been read, once the backup is known
+function indexOf(page) {
+  const s = current; if (!s || s.output || !isPages(s) || s.N > 256 || !(page.quality > 0) || (s.layout && s.layout !== page.layout)) return -1;
+  const i = (page.tag - parseInt(s.id.slice(0, 2), 16)) & 255; return i < s.N ? i : -1;
+}
+function progressOf(page) {
+  const s = current, i = indexOf(page); if (i < 0 || s.shards.has(i)) return;
+  (s.partly ??= new Map()).set(i, page.have); tileOf(i)?.style.setProperty('--f', page.have);
+  const sheet = Math.floor(i / (s.cols * s.rows)); if (page.have > 0.1 && sheet !== lastSheet) reveal(sheet);
+}
+// The reader looks at one unread part at a time. This adds the parts of the same sheet that are done, placed by where they are printed.
+function partsAround(page) {
+  const s = current, i = indexOf(page), per = s ? s.cols * s.rows : 1, out = [], first = i - (i % per); if (i < 0 || per < 2) return out;
+  const w = page.cols + 0.5, h = page.rows + 0.5; // from one part to the next, in cells
+  for (let j = first; j < Math.min(s.N, first + per); j++) if (j !== i && s.shards.has(j)) {
+    const right = (j % s.cols) - (i % s.cols), down = Math.floor((j - first) / s.cols) - Math.floor((i - first) / s.cols);
+    out.push({ ...page, key: `${page.layout}-${(page.tag + j - i) & 255}`, cells: page.cells.map(() => 1), have: 1, state: 'seen', beside: per === 2 ? [down * w, 0] : [right * w, down * h] }); // two to a sheet are printed sideways
+  }
+  return out;
 }
 function drawSlices() {
   const s = current, per = s.cols * s.rows;
@@ -290,6 +312,7 @@ function drawSlices() {
     grid.style.gridTemplateColumns = `repeat(${s.cols},1fr)`;
     for (let i = p * per; i < (p + 1) * per; i++) {
       const b = el('b', { className: i >= s.N ? 'none' : s.shards.has(i) ? 'got' : s.output ? 'made' : '', title: unitOf(s) === 'sheet' ? '' : `${unitOf(s) === 'part' ? 'Part' : 'Code'} ${unitOf(s) === 'part' ? i - p * per + 1 : i + 1}` });
+      if (!s.output && !s.shards.has(i) && s.partly?.has(i)) b.style.setProperty('--f', s.partly.get(i));
       b.dataset.i = i; grid.append(b);
     }
     return el('div', { className: `mini${isPages(s) ? ' whole' : ''}${per === 2 ? ' sideways' : ''}` }, grid, el('span', { textContent: `Sheet ${p + 1}` }));
@@ -312,12 +335,16 @@ function updateProgress() {
     m.classList.toggle('full', got === n);
     if (got < n) left.push(p + 1);
   });
-  $('need').textContent = s.output ? '' : unit === 'sheet' ? `Backup ${s.id}. Any ${s.K - have === 1 ? 'one' : s.K - have} of these will finish it: ${left.length === 1 ? 'sheet' : 'sheets'} ${left.slice(0, 8).join(', ')}${left.length > 8 ? '...' : ''}.` : `Backup ${s.id}. ${s.K - have} more to go; any unscanned ${unit} on ${left.length === 1 ? 'sheet' : 'sheets'} ${left.slice(0, 8).join(', ')}${left.length > 8 ? '...' : ''} can help.`;
+  $('need').textContent = s.output || s.complete ? '' : unit === 'sheet' ? `Backup ${s.id}. Any ${s.K - have === 1 ? 'one' : s.K - have} of these will finish it: ${left.length === 1 ? 'sheet' : 'sheets'} ${left.slice(0, 8).join(', ')}${left.length > 8 ? '...' : ''}.` : `Backup ${s.id}. ${s.K - have} more to go; any unscanned ${unit} on ${left.length === 1 ? 'sheet' : 'sheets'} ${left.slice(0, 8).join(', ')}${left.length > 8 ? '...' : ''} can help.`;
 }
-// On short screens, put the camera at the top so the progress fits below it
+// The camera's box takes the shape of its picture, so nothing is cut off. On short screens, scroll it to the top so the progress fits below.
 function fitCamera() {
-  if ($('scan').classList.contains('live') && $('cam').getBoundingClientRect().bottom + 270 > innerHeight) $('cam').scrollIntoView({ block: 'start' });
+  const { videoWidth: w, videoHeight: h } = $('video'), scan = $('scan');
+  if (!scan.classList.contains('live') || !w) return;
+  scan.style.setProperty('--r', w / h); scan.classList.toggle('tall', w / h < 0.7);
+  if (Math.max($('cam').getBoundingClientRect().bottom, $('tools').getBoundingClientRect().bottom) + 200 > innerHeight) $('cam').scrollIntoView({ block: 'start' });
 }
+$('video').onresize = fitCamera; addEventListener('orientationchange', () => setTimeout(fitCamera, 300)); // the phone was turned
 // Keep the sheet being scanned in view, moving only the row of sheets and never the page
 let lastSheet = -1;
 function reveal(sheet) {
@@ -332,14 +359,14 @@ function reveal(sheet) {
 }
 // hits: Hardcopy codes in this frame. New codes win; otherwise follow the sheet most of them are on.
 let seenTimer;
-function follow(hits) {
+function follow(hits, reading) {
   const fresh = hits.filter((h) => h.fresh), use = (fresh.length ? fresh : hits).filter((h) => h.key === current?.key);
   if (!use.length) return;
   const per = current.cols * current.rows, tally = new Map();
   for (const h of use) { const p = Math.floor(h.index / per); tally.set(p, (tally.get(p) ?? 0) + 1); }
   const sheet = [...tally].sort((a, b) => b[1] - a[1])[0][0];
   if (fresh.length || sheet !== lastSheet) reveal(sheet);
-  if (!fresh.length && $('seen').classList.contains('new') && !$('seen').hidden) return; // let the good news stay a moment
+  if (!fresh.length && (reading || ($('seen').classList.contains('new') && !$('seen').hidden))) return; // let the good news stay a moment
   say(fresh.length ? `Sheet ${sheet + 1}: ${unitOf(current) === 'sheet' ? 'read' : unitOf(current) === 'part' ? `part ${use.map((h) => (h.index % per) + 1).join(' and ')} read` : `${tally.get(sheet)} new`}` : `Sheet ${sheet + 1}: already scanned`, fresh.length > 0);
 }
 function say(text, good) {
@@ -349,10 +376,13 @@ function say(text, good) {
 }
 function finish(s) {
   s.output = { busy: true };
-  stopCamera(); drawSlices();
-  open(s);
+  const live = !!stream, me = ++session; // stops reading, but lets the last page finish its ripple before the camera closes
+  const shown = live ? new Promise((r) => setTimeout(r, FINISH)).then(() => { if (me === session) stopCamera(); }) : null;
+  if (!live) stopCamera();
+  if (shown) shown.then(() => { if (current === s) drawSlices(); }); else drawSlices();
+  open(s, undefined, shown);
 }
-async function open(s, password) {
+async function open(s, password, shown) {
   try {
     s.container ??= s.join();
     s.output = await runJob({ job: 'open', container: s.container, password }).done;
@@ -360,6 +390,7 @@ async function open(s, password) {
   } catch (e) {
     s.output = password === undefined ? { error: `${e.message} Clear the scanned sheets and scan the sheets again.` } : { locked: true, problem: e.message };
   }
+  await shown;
   if (current !== s) { if (current) updateProgress(); return; }
   updateProgress(); drawResult();
   if (s.output.locked) $('unlock').querySelector('input').focus({ preventScroll: true }); else $('result').focus({ preventScroll: true });
@@ -426,6 +457,7 @@ function drawResult() {
 $('reset').onclick = () => { sets.clear(); current = null; $('progress').hidden = $('sets').hidden = $('result').hidden = true; $('scan-note').textContent = $('scan-err').textContent = ''; };
 
 // ---------- scan: camera ----------
+const overlay = createOverlay($('overlay'), $('video'));
 let stream = null, session = 0, audio = null, soundOn = true, lock = null;
 function tick() {
   navigator.vibrate?.(25);
@@ -437,7 +469,7 @@ function tick() {
 function stopCamera() {
   session++; stream?.getTracks().forEach((t) => t.stop()); stream = null;
   $('video').srcObject = null; $('seen').hidden = true; $('scan').classList.remove('live'); $('idle').hidden = false; $('tools').hidden = true;
-  $('overlay').getContext('2d').clearRect(0, 0, 1e5, 1e5);
+  overlay.stop();
   lock?.release().catch(() => {}); lock = null;
 }
 async function startCamera(deviceId) {
@@ -465,7 +497,7 @@ async function startCamera(deviceId) {
   video.srcObject = stream; await video.play().catch(() => {});
   if (me !== session) return;
   $('idle').hidden = true; $('tools').hidden = false; $('scan').classList.add('live');
-  fitCamera();
+  fitCamera(); overlay.start();
   const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
   $('device').replaceChildren(...cams.map((d, i) => el('option', { value: d.deviceId, textContent: d.label || `Camera ${i + 1}` })));
   $('device').value = track.getSettings().deviceId; $('device').hidden = cams.length < 2;
@@ -473,56 +505,51 @@ async function startCamera(deviceId) {
   navigator.wakeLock?.request('screen').then((l) => { if (me === session) lock = l; else l.release(); }).catch(() => {});
   loop(me);
 }
+// One look through the camera: takes a picture and asks the readers what is in it. kind: 'page' or 'qr' to ask only one
+const grab = el('canvas'), pen = grab.getContext('2d', { willReadFrequently: true });
+async function look(kind) {
+  const video = $('video'), w = video.videoWidth, h = video.videoHeight;
+  if (grab.width !== w || grab.height !== h) { grab.width = w; grab.height = h; }
+  pen.drawImage(video, 0, 0);
+  const image = () => pen.getImageData(0, 0, w, h);
+  const [{ found, missed }, { pages = [] }] = await Promise.all([kind === 'page' ? { found: [], missed: 0 } : readQr(image(), false), kind === 'qr' ? {} : readPage({}, image())]);
+  return { w, h, found, missed, pages };
+}
 async function loop(me) {
-  const video = $('video'), over = $('overlay'), g = over.getContext('2d');
-  const grab = el('canvas'), gg = grab.getContext('2d', { willReadFrequently: true });
-  const flash = new Map(); // code text -> time it was first read
+  const video = $('video');
   let stuck = 0; // since when codes have been in view without any being readable
   let kind = '', kindAt = 0, faint = 0; // look for both formats until one turns up, then stay with it for a few seconds
   let was = -1, stall = 0; // how far the sheet in view has been read, and since when that has not moved
   while (me === session) {
     if (video.readyState < 2 || document.hidden) { await new Promise((r) => setTimeout(r, 100)); continue; }
-    const w = video.videoWidth, h = video.videoHeight;
-    if (grab.width !== w || grab.height !== h) { grab.width = over.width = w; grab.height = over.height = h; }
-    gg.drawImage(video, 0, 0);
     if (performance.now() - kindAt > 4000) kind = '';
-    const image = () => gg.getImageData(0, 0, w, h);
-    const [{ found, missed }, { pages = [] }] = await Promise.all([kind === 'page' ? { found: [], missed: 0 } : readQr(image(), false), kind === 'qr' ? {} : readPage({}, image())]);
+    const { w, h: high, found, missed, pages } = await look(kind);
     if (me !== session) return;
-    let fresh = false; const now = performance.now(), hits = [], codes = found.map((f) => ({ ...f, h: C.parseCode(f.text) }));
+    const now = performance.now(), hits = [], draw = [], codes = found.map((f) => ({ ...f, h: C.parseCode(f.text) }));
     if (pages.length) { kind = 'page'; kindAt = now; } else if (codes.some((c) => c.h)) { kind = 'qr'; kindAt = now; }
-    g.clearRect(0, 0, w, h);
+    const take = (h) => { const r = accept(h); if (r) hits.push({ key: h.key, index: h.index, fresh: r === 'new' }); return r ?? 'bad'; };
+    let reading = false;
     for (const page of pages) {
-      const h = page.bytes && C.parseBytes(page.bytes), r = h && accept(h);
-      if (me !== session) return;
-      if (r) hits.push({ key: h.key, index: h.index, fresh: r === 'new' });
-      if (r === 'new') { fresh = true; flash.set(h.index, now); }
-      g.fillStyle = page.bytes && !h ? '#a3210f' : '#f2ea3a';
-      for (const [x, y] of page.marks) { g.beginPath(); g.arc(x, y, now - (flash.get(h?.index) ?? -1e9) < 500 ? w / 60 : w / 120, 0, 7); g.fill(); }
+      const h = page.bytes && C.parseBytes(page.bytes);
+      draw.push({ ...page, sure: !!page.bytes || page.quality > 0, state: page.bytes ? take(h) : '' });
+      if (h) sets.get(h.key).layout = page.layout;
       $('scan-note').textContent = page.bytes && !h ? 'That sheet is not from a Hardcopy backup.' : '';
       if (page.quality > 0.15) faint = 0; else faint ||= now;
       if (page.bytes) continue;
+      reading = true; progressOf(page);
       if (page.have !== was) { was = page.have; stall = now; }
       say((faint && now - faint > 1500) || now - stall > 6000 ? 'Hold still, or move closer' : `Reading: ${Math.round(page.have * 100)}%`, false);
     }
-    for (const { text, p, h } of codes) {
-      const r = h && accept(h);
-      if (me !== session) return; // that code finished the backup
-      if (r === 'new') { fresh = true; flash.set(text, now); }
-      if (r) hits.push({ key: h.key, index: h.index, fresh: r === 'new' });
-      g.beginPath();
-      p.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
-      g.closePath();
-      g.fillStyle = !r ? 'rgba(163,33,15,.5)' : now - (flash.get(text) ?? -1e9) < 500 ? 'rgba(242,234,58,.5)' : 'rgba(242,234,58,.18)';
-      g.strokeStyle = r ? '#f2ea3a' : '#a3210f'; g.lineWidth = Math.max(3, w / 400); g.fill(); g.stroke();
-    }
+    for (const page of draw.filter((p) => p.sure && p.state !== 'bad')) for (const p of partsAround(page)) if (!draw.some((o) => o.key === p.key)) draw.push(p);
+    for (const { text, p, h } of codes) draw.push({ key: text, layout: 'qr', cols: 1, rows: 1, nodes: [0, 1, 2, 3], marks: [p[0], p[1], p[3], p[2]], cells: [1], have: 1, state: take(h) });
+    if (w === video.videoWidth && high === video.videoHeight) overlay.reply(draw); // else the phone was turned since that picture
     if (codes.length && codes.every((c) => !c.h)) $('scan-note').textContent = 'That QR code is not from a Hardcopy sheet.';
     else if (found.length) $('scan-note').textContent = '';
-    follow(hits);
+    follow(hits, reading);
     if (found.length || !missed) stuck = 0; else stuck ||= now;
     if (stuck && now - stuck > 1200) say('Hold the phone flatter, or move back a little', false);
-    if (fresh) tick();
-    await new Promise((r) => requestAnimationFrame(r));
+    if (hits.some((h) => h.fresh)) tick();
+    await new Promise((r) => requestAnimationFrame(r)); // the loop ends here if that finished the backup
   }
 }
 $('start').onclick = () => startCamera();

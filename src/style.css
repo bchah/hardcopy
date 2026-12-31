@@ -8,7 +8,7 @@ h1{display:flex;align-items:center;gap:10px;margin:0;font-size:24px;font-weight:
 nav{display:flex;gap:4px;background:var(--desk2);padding:4px;border-radius:8px}
 nav button{border:0;background:none;padding:8px 16px;border-radius:5px;font-weight:600}
 nav button[aria-selected=true]{background:var(--ink);color:var(--on)}
-main{flex:1;width:100%;max-width:1120px;margin:0 auto;padding:8px clamp(16px,4vw,48px) 40px}
+main{flex:1;width:100%;max-width:1120px;margin:0 auto;padding:8px max(clamp(16px,4vw,48px),env(safe-area-inset-right)) 40px max(clamp(16px,4vw,48px),env(safe-area-inset-left))}
 footer{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:center;padding:16px clamp(16px,4vw,48px) calc(16px + env(safe-area-inset-bottom));color:var(--soft);font-size:14px;text-align:center}
 footer p{margin:0;max-width:72ch;text-wrap:balance}
 button,select,input,textarea{font:inherit;color:inherit}
@@ -49,20 +49,24 @@ textarea{width:100%;border:0;border-bottom:1.5px solid var(--desk2);resize:verti
 progress{width:100%;accent-color:var(--ink)}
 
 .cam{position:relative;background:#0e1623;border-radius:8px;overflow:hidden;height:min(60vh,560px);color:#fff}
-.cam video,.cam canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cam video,.cam canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .cam-idle{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:16px;padding:24px;font-size:18px;background:#0e1623}
 .cam-idle p{max-width:34ch;margin:0}.cam-idle .row{justify-content:center}
 .cam button:not(.primary){color:#fff;border-color:#fff;background:rgba(14,22,35,.7)}
-.cam-tools{position:absolute;left:0;right:0;bottom:0;display:flex;gap:8px;padding:12px;justify-content:center}
-.cam-tools select{min-width:0;flex:0 1 200px;min-height:44px;border-radius:6px;border:1.5px solid #fff;background:#0e1623;color:#fff;padding:0 8px}
-.cam-tools button[aria-pressed=true]{background:#fff!important;color:var(--dark)!important}
+.cam-tools{display:flex;gap:8px;padding-top:8px}
+.cam-tools select{min-width:0;flex:0 1 240px;min-height:44px;border-radius:6px;border:1.5px solid var(--ink);background:var(--paper);padding:0 8px}
+.cam-tools button[aria-pressed=true]{background:var(--ink);color:var(--on)}
 #progress{margin-top:16px}#sets{margin-top:16px}
 #sets button[aria-pressed=true]{background:var(--ink);color:var(--on)}
 .slices{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0;max-height:420px;overflow:auto;padding:2px}
 .mini{background:var(--paper);padding:8px 8px 4px;width:92px}
 .mini i{display:grid;gap:3px}
-.mini b{aspect-ratio:1;background:var(--desk2);border:1px solid transparent}
+.mini b{position:relative;overflow:hidden;aspect-ratio:1;background:var(--desk2);border:1px solid transparent}
+.mini b::before{content:"";position:absolute;inset:0;background:var(--mark);transform:scaleY(var(--f,0));transform-origin:bottom;transition:transform .5s ease-out}
 .mini b.got{background:var(--mark);border-color:var(--dark)}
+.mini b.pop{animation:pop .4s ease-out}
+@keyframes pop{40%{transform:scale(1.12)}}
+@media (prefers-reduced-motion:reduce){.mini b::before{transition:none}.mini b.pop{animation:none}}
 .mini b.made{border:1px dashed var(--ink);background:none}
 .mini b.none{visibility:hidden}
 .mini span{font-size:12px;color:var(--soft);display:block;text-align:center;margin-top:4px}
@@ -71,15 +75,30 @@ progress{width:100%;accent-color:var(--ink)}
 .logo{height:40px;width:auto;display:block}
 #result a:not(.primary){color:var(--ink)}
 .stack p{color:var(--soft)}.stack.on{background:#fff}
-.seen{max-width:calc(100% - 16px);font-size:15px;position:absolute;top:12px;left:50%;transform:translateX(-50%);margin:0;padding:6px 14px;border-radius:6px;background:#0e1623;color:#fff;font-weight:600;white-space:nowrap}
+.seen{max-width:calc(100% - 16px);font-size:14px;position:absolute;top:8px;left:50%;transform:translateX(-50%);margin:0;padding:5px 12px;border-radius:6px;background:#0e1623;color:#fff;font-weight:600;width:max-content;text-align:center;text-wrap:balance;line-height:1.3}
 .seen.new{background:var(--mark);color:var(--dark)}
 .mini.now{outline:2.5px solid var(--ink)}
-/* While the camera runs, everything fits on one screen: camera on top, sheets in one row that follows along */
-#scan.live .cam{height:min(52vh,560px);height:min(52dvh,560px)}
+/* While the camera runs, everything fits on one screen: camera on top, sheets in one row that follows along.
+   The camera's box has the shape of its picture (--r: width / height), so all of it shows; --rest is the height the other parts need */
+#scan.live{--rest:calc(290px + env(safe-area-inset-top) + env(safe-area-inset-bottom));display:grid;grid-template-columns:minmax(0,1fr);align-content:start;min-height:100vh;min-height:100dvh}
+#scan.live .cam{height:auto;aspect-ratio:var(--r);width:min(100%,560px*var(--r),(100vh - var(--rest))*var(--r));width:min(100%,560px*var(--r),(100dvh - var(--rest))*var(--r));scroll-margin-top:calc(8px + env(safe-area-inset-top))}
+/* A tall picture leaves room for the buttons beside it */
+#scan.live.tall{--rest:calc(238px + env(safe-area-inset-top) + env(safe-area-inset-bottom));grid-template-columns:min(100% - 84px,560px*var(--r),(100vh - var(--rest))*var(--r)) minmax(0,1fr);grid-template-columns:min(100% - 84px,560px*var(--r),(100dvh - var(--rest))*var(--r)) minmax(0,1fr)}
+#scan.live.tall>*{grid-column:1/-1}
+#scan.live.tall .cam{grid-area:1/1;width:100%}
+#scan.live.tall .cam-tools{grid-area:1/2;flex-direction:column;justify-content:flex-end;padding:0 0 0 8px;max-width:160px}
+#scan.live.tall .cam-tools select{flex:none;width:100%}#scan.live.tall .cam-tools button{padding:8px 4px}
 #scan.live .slices{flex-wrap:nowrap;overflow:auto hidden;padding:4px;margin:8px 0}
-#scan.live .mini{flex:none}
-#scan.live #progress{margin-top:10px}
-@media (max-height:520px) and (min-width:560px){#scan.live{display:grid;grid-template:repeat(7,auto) 1fr/minmax(0,3fr) minmax(0,2fr);gap:0 16px;align-items:start}#scan.live>*{grid-column:2}#scan.live .cam{grid-column:1;grid-row:1/9;height:calc(100vh - 16px);height:calc(100dvh - 16px)}}
+#scan.live .mini{flex:none;width:68px;padding:6px 6px 2px}
+#scan.live #progress{margin-top:10px;min-width:0}
+@media (min-width:861px) and (min-height:521px){#scan.live{--rest:400px;min-height:0}#scan.live.tall{--rest:350px}}
+@media (max-height:520px) and (min-width:560px){
+#scan.live,#scan.live.tall{grid-template:repeat(8,auto) 1fr/min(100% - 270px,(100vh - 16px)*var(--r)) minmax(0,1fr);grid-template:repeat(8,auto) 1fr/min(100% - 270px,(100dvh - 16px)*var(--r)) minmax(0,1fr);column-gap:16px;align-items:start}
+#scan.live>*,#scan.live.tall>*{grid-column:2}
+#scan.live .cam,#scan.live.tall .cam{grid-area:1/1/10;width:100%}
+#scan.live .cam-tools,#scan.live.tall .cam-tools{grid-area:auto/2;flex-flow:row wrap;justify-content:flex-start;padding:0;max-width:none}
+#scan.live.tall .cam-tools select{flex:0 1 240px;width:auto}#scan.live.tall .cam-tools button{padding:8px 16px}
+}
 #result{background:var(--paper);border-radius:4px;padding:20px;margin-top:20px}
 #result:focus{outline:none}
 #reset{margin-left:-16px}
@@ -87,7 +106,7 @@ progress{width:100%;accent-color:var(--ink)}
 #result pre{white-space:pre-wrap;overflow-wrap:anywhere;font:16px/1.5 ui-monospace,Menlo,Consolas,monospace;margin:0 0 16px;max-height:60vh;overflow:auto}
 #result img{max-width:100%;max-height:60vh;display:block;margin:0 0 16px}
 @media (max-width:860px){#make{grid-template-columns:minmax(0,1fr);gap:24px}.stack{max-width:260px;width:100%}}
-@media (max-width:520px){body:has(#scan.live) .tagline{display:none}.pass{flex-wrap:wrap}.pass input{flex:1 0 100%}nav{width:100%}nav button{flex:1}.opts{grid-template-columns:1fr 1fr}.cam-tools{padding:8px;gap:6px}.cam-tools button{padding:8px 12px}}
+@media (max-width:520px){body:has(#scan.live) .tagline{display:none}.pass{flex-wrap:wrap}.pass input{flex:1 0 100%}nav{width:100%}nav button{flex:1}.opts{grid-template-columns:1fr 1fr}}
 .legacy{grid-column:1/-1;position:relative;display:flex;align-items:center;gap:8px;width:fit-content;max-width:100%}
 .legacy label{display:flex;align-items:center;gap:8px;min-height:44px;font-weight:600;cursor:pointer}.legacy input{width:20px;height:20px;margin:0;accent-color:var(--ink)}
 .tag{font-size:12px;font-weight:600;color:var(--soft);border:1px solid var(--soft);border-radius:4px;padding:0 6px}
