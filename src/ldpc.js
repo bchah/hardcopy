@@ -1,3 +1,4 @@
+import { kernels } from './simd.js';
 // Error correction for a whole page: an irregular repeat-accumulate LDPC code, decoded from soft values.
 // Every square adds evidence, however weak, instead of being judged right or wrong on its own.
 export function rng(seed) { // mulberry32
@@ -24,28 +25,31 @@ export function encode({ n, k, m, start, vars }, info) {
   for (let c = 0; c < m; c++) { let p = 0; for (let e = start[c]; e < start[c + 1]; e++) if (vars[e] !== k + c) p ^= out[vars[e]]; out[k + c] = p; }
   return out;
 }
-// llr > 0 means the bit is probably 0. Layered normalised min-sum. Returns bits, or null if it does not settle.
-// hint, if given, receives what the checks say about each bit beyond what the bit said itself.
-export function decode({ n, m, start, vars }, llr, rounds = 60, hint) {
-  const q = Float32Array.from(llr), msg = new Float32Array(vars.length), tmp = new Float32Array(64);
-  for (let it = 0; it < rounds; it++) {
-    let bad = 0;
-    for (let c = 0; c < m; c++) {
-      const a = start[c], b = start[c + 1]; let m1 = 1e9, m2 = 1e9, at = -1, neg = 0, par = 0;
-      for (let e = a; e < b; e++) {
-        if (q[vars[e]] < 0) par ^= 1;
-        const x = q[vars[e]] - msg[e], y = x < 0 ? -x : x; tmp[e - a] = x;
-        if (x < 0) neg ^= 1;
-        if (y < m1) { m2 = m1; m1 = y; at = e; } else if (y < m2) m2 = y;
-      }
-      bad += par; m1 *= 0.8; m2 *= 0.8;
-      for (let e = a; e < b; e++) { const x = tmp[e - a], y = e === at ? m2 : m1, s = (x < 0) !== (neg === 1) ? -y : y; msg[e] = s; q[vars[e]] = x + s; }
+// Layered normalised min-sum, for several codewords, four at a time. llr > 0 means the bit is probably 0. Returns
+// { bits, hint } for each: bits, or null if it does not settle; hint, if wanted, is what the checks say about every bit
+// beyond what the bit said itself.
+export function decodeAll(code, llrs, rounds = 60, wantHint = false) {
+  const { n, m, start, vars } = code, k = (code.work ??= prepare(code)), { data, q, msg, bad } = k, out = [];
+  for (let at = 0; at < llrs.length; at += 4) {
+    const four = llrs.slice(at, at + 4), done = four.map(() => false); let best = Infinity, since = 0;
+    for (let i = 0; i < n; i++) for (let b = 0; b < 4; b++) data[q + i * 4 + b] = b < four.length ? four[b][i] : 1;
+    data.fill(0, msg, msg + vars.length * 4);
+    for (let it = 0; it < rounds; it++) {
+      k.checks(k.sizes * 4, k.list * 4, msg * 4, q * 4, m, bad * 4, 0.8);
+      let left = 0; for (let b = 0; b < four.length; b++) { const c = k.ints[bad + b]; done[b] = !c; left += c; }
+      if (!left) break; if (left < best * 0.995) { best = left; since = it; } else if (it - since > 12) break; // no longer getting anywhere
     }
-    if (!bad || it === rounds - 1) {
-      if (hint) for (let i = 0; i < n; i++) hint[i] = q[i] - llr[i];
-      if (bad) break;
-      const out = new Uint8Array(n); for (let i = 0; i < n; i++) out[i] = q[i] < 0 ? 1 : 0; return out;
-    }
+    four.forEach((llr, b) => {
+      const r = { bits: null, hint: null }; out.push(r);
+      if (done[b]) { r.bits = new Uint8Array(n); for (let i = 0; i < n; i++) r.bits[i] = data[q + i * 4 + b] < 0 ? 1 : 0; }
+      if (wantHint) { r.hint = new Float32Array(n); for (let i = 0; i < n; i++) r.hint[i] = data[q + i * 4 + b] - llr[i]; }
+    });
   }
-  return null;
+  return out;
+}
+function prepare({ n, m, start, vars }) {
+  const q = 0, msg = n * 4, bad = msg + vars.length * 4, sizes = bad + 4, list = sizes + m, k = kernels(list + vars.length), ints = new Int32Array(k.data.buffer);
+  for (let c = 0; c < m; c++) ints[sizes + c] = start[c + 1] - start[c];
+  for (let e = 0; e < vars.length; e++) ints[list + e] = vars[e] * 16;
+  return { ...k, q, msg, bad, sizes, list, ints };
 }

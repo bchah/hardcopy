@@ -57,7 +57,8 @@ test('a sheet is recognised as its own size and no other', () => {
 test('the checks say how far evidence can be believed', () => {
   const l = layout('easy'), r = rng(6), grid = makePage(l, Uint8Array.from({ length: 900 }, rngByte(2)), 1);
   const claim = (wrong) => Float32Array.from(grid, (v) => (v ? 4 : -4) * (r() < wrong ? -1 : 1)); // odds of e^4 claim 1.8% wrong
-  assert.ok(Math.abs(trust(l, claim(0.018)) - 1) < 0.15); assert.ok(Math.abs(trust(l, claim(0.1)) - Math.log(9) / 4) < 0.08); assert.ok(trust(l, claim(0.4)) < 0.2);
+  assert.ok(Math.abs(trust(l, claim(0.018)) - 1) < 0.15); assert.ok(Math.abs(trust(l, claim(0.1)) - Math.log(9) / 4) < 0.08);
+  for (let k = 0; k < 6; k++) { const a = trust(l, claim(0.4)); assert.ok(a > 0.05 && a < 0.35, `${a}`); } // right is 0.1, but so few checks hold more than half the time that it cannot be told closely
   assert.equal(trust(l, claim(0.1).fill(0, 0, l.W * l.H * 0.6)), 0); // too little in view to tell
 });
 // A camera picture: a little tilted, out of focus by `blur` pixels, with noise
