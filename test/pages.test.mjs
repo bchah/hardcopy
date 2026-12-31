@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { layout, makePage, readPage, evidence, trust, rng } from '../src/page.js';
 import { reader, candidates } from '../src/read.js';
+import { detector, build } from '../src/detect.js';
+import { readBlocks, joined } from '../src/page.js';
 import { REFERENCE } from '../src/reference.js';
 import * as C from '../src/core.js';
 
@@ -81,5 +83,32 @@ test('a blurred sheet is read from a few pictures, and progress is honest until 
   for (let k = 0; k < 3; k++) { const { have, cells, nodes, marks } = show(k, 2.2); assert.equal(cells.length, l.cols * l.rows); assert.equal(nodes.length, marks.length); assert.ok(cells.every((c) => c > 0 && c < 1)); assert.ok(have < 0.9, `claims ${have} from pictures too blurred to read`); }
   let page; for (let k = 3; k < 6 && !page?.bytes; k++) page = show(k, 1.3);
   assert.deepEqual(page.bytes, data); assert.ok(page.cells.every((c) => c === 1));
+});
+const camera = async () => { let reply; const post = { postMessage: (m) => { reply = m; } }; globalThis.self = post; await import(`../src/pages.js?${Math.random()}`); return (g, fresh) => { globalThis.self = post; const data = new Uint8ClampedArray(g.data.length * 4); g.data.forEach((v, i) => data.fill(v, i * 4, i * 4 + 4)); post.onmessage({ data: { id: 1, image: { ...g, data }, fresh } }); assert.ok(!reply.error, reply.error); return reply.pages; }; };
+test('another page with the same tag is told apart, and a finished one is known again', async () => {
+  const l = layout('easy'), look = await camera(), [a, b] = [21, 22].map((s) => Uint8Array.from({ length: l.bytes }, rngByte(s))), [ga, gb] = [a, b].map((d) => makePage(l, d, 5));
+  const shot = (g, blur, seed) => picture(l, g, { w: 480, h: 640, blur, shift: 0, seed }); let page;
+  [page] = look(shot(ga, 1.7, 1), true); assert.ok(!page.bytes && page.have > 0.1); // not enough of the first page, then the second is put down
+  for (let k = 0; k < 4 && !page.bytes; k++) [page] = look(shot(gb, 1, 2 + k)); assert.deepEqual(page.bytes, b);
+  for (let k = 0; k < 4; k++) { [page] = look(shot(ga, 1, 9 + k)); if (page.bytes) break; } assert.deepEqual(page.bytes, a);
+  assert.deepEqual(look(shot(gb, 1.4, 20))[0].bytes, b); // even from a picture too blurred to read by itself
+});
+test('of several parts on a sheet, the one that shows most is read first', async () => {
+  const l = layout('tiny'), look = await camera(), m = 2.6, gap = 11, w = 1440, h = 2060, data = new Uint8Array(w * h).fill(210), want = [31, 32].map((s) => Uint8Array.from({ length: l.bytes }, rngByte(s))), grids = want.map((d, i) => makePage(l, d, 60 + i));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = Math.floor((y - 60) / m), u = Math.floor(x / m), k = u < 100 ? 0 : 1, c = k ? u - 100 - gap : u + l.W - 100; if (v >= 0 && v < l.H && c >= 0 && c < l.W && grids[k][v * l.W + c]) data[y * w + x] = 45; }
+  const [first, next] = look({ width: w, height: h, data }, true); assert.equal(first.tag, 61); assert.deepEqual(first.bytes, want[1]); assert.ok(next.tag === 60 && !next.bytes && next.have < 0.6); // then the sliver, as far as it goes
+});
+test('pictures too poor by themselves are read together, the same with and without WebAssembly', () => {
+  const l = layout('easy'), data = Uint8Array.from({ length: l.bytes }, rngByte(12)), grid = makePage(l, data, 5), rd = reader('easy'), D = detector('easy'), P = build(l, true); let pos;
+  const pics = [0, 1, 2, 3].map((k) => { const im = picture(l, grid, { w: 480, h: 640, blur: 1.35, shift: k, seed: k + 40 }); pos = rd.follow(im, pos); return D.picture(rd.measure(im, pos)); });
+  const read = (pics) => { const page = { got: [] }; readBlocks(l, D.detect(pics).dark, page); return joined(l, page.got); };
+  const alone = evidence(l, D.detect(pics.slice(0, 1)).dark), all = evidence(l, D.detect(pics).dark); assert.ok(alone < 1 && all > alone * 1.08, `${alone} ${all}`); assert.deepEqual(read(pics), data);
+  const a = D.detect(pics.slice(0, 2)).dark, b = P.detect(pics.slice(0, 2)).dark; assert.ok(a.every((v, i) => Math.abs(v - b[i]) < 0.05));
+});
+test('a block that has been read is kept', () => {
+  const l = layout('dense'), data = Uint8Array.from({ length: l.bytes }, rngByte(3)), grid = makePage(l, data, 1), page = { got: [] };
+  const only = (f) => { const d = new Float32Array(grid.length); l.spots.forEach((s, j) => { if (f(j % l.blocks)) d[s] = grid[s] ? 4 : -4; }); return d; };
+  readBlocks(l, only((b) => b < 2), page); assert.equal(page.got.filter(Boolean).length, 2); assert.equal(joined(l, page.got), null);
+  readBlocks(l, only((b) => b >= 2), page); assert.deepEqual(joined(l, page.got), data);
 });
 const rngByte = (s) => { const r = rng(s); return () => r() * 256; };
