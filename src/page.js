@@ -65,9 +65,35 @@ export function readPage(l, dark) {
   }
   return all.slice(2, 2 + all[0] * 256 + all[1]);
 }
+// What a few rounds of the code's checks say about each square, beyond what the square said itself (> 0 dark)
+export function hints(l, dark) {
+  const { N, blocks: BLOCKS, spots, flip } = l, out = new Float32Array(dark.length), llr = new Float32Array(N), hint = new Float32Array(N);
+  for (let b = 0; b < BLOCKS; b++) {
+    for (let i = 0; i < N; i++) { const j = i * BLOCKS + b, v = dark[spots[j]]; llr[i] = flip[j] ? v : -v; }
+    decode(l.code(), llr, 10, hint);
+    for (let i = 0; i < N; i++) { const j = i * BLOCKS + b, v = Math.max(-20, Math.min(20, hint[i])); out[spots[j]] = flip[j] ? v : -v; }
+  }
+  return out;
+}
 // How much of what is needed has been seen, 1 = in theory just enough
 export function evidence({ spots, K, N }, dark) {
   let s = 0; for (const i of spots) { const a = Math.abs(dark[i]); s += a > 12 ? 1 : 1 - binary(1 / (1 + Math.exp(a))); }
   return s / spots.length / (K / N);
+}
+// How far to believe evidence: the factor that makes its certainty match how often the code's own checks hold.
+// A check fails only when an odd number of its squares are wrong, so the failures show how good the squares really are.
+export function trust(l, dark, most = 3000) {
+  const { blocks: B, spots, flip } = l, { m, start, vars } = l.code(), doubt = [], odd = [], size = [];
+  for (let c = 0; c < m * B && odd.length < most; c++) { // checks with every square seen
+    const b = c % B, r = (c / B) | 0, at = doubt.length; let s = 0;
+    for (let e = start[r]; e < start[r + 1]; e++) { const j = vars[e] * B + b, v = dark[spots[j]]; if (!v) { s = -1; break; } if (v > 0 === !flip[j]) s ^= 1; doubt.push(Math.abs(v) / 2); }
+    if (s < 0) doubt.length = at; else { odd.push(s); size.push(doubt.length - at); }
+  }
+  if (odd.length < 300) return 0; // too little of the page in view to tell
+  const like = (a) => { let sum = 0, o = 0; for (let c = 0; c < odd.length; c++) { let p = 1; for (let e = size[c]; e; e--) p *= Math.tanh(a * doubt[o++]); sum += Math.log(odd[c] ? 1 - p : 1 + p); } return sum; };
+  let best = -Infinity, a = 0;
+  for (let t = 0.03; t < 5; t *= 1.5) { const s = like(t); if (s > best) { best = s; a = t; } }
+  for (const f of [0.85, 1.18, 0.92, 1.08]) { const s = like(a * f); if (s > best) { best = s; a *= f; } }
+  return a;
 }
 const binary = (p) => (p <= 0 ? 0 : -(p * Math.log2(p) + (1 - p) * Math.log2(1 - p)));

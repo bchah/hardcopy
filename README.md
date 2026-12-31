@@ -21,7 +21,7 @@ Each sheet holds about 9 KB. The compression level changes that: 5, 9, 16, 24, 4
 
 Files are packed, compressed and split across sheets, with Reed-Solomon spare sheets so some can be lost.
 
-Each sheet is one grid of black and white squares. A marker every 48 squares has a pattern found nowhere else on the page, so any part of the sheet in view shows where it belongs, even when tilted or curled. The data is scattered over the whole page and protected by an LDPC code that uses how dark each square looks, not just black or white, and adds up evidence from several pictures. About a third of a sheet can be missing in a clean scan; the app promises a quarter.
+Each sheet is one grid of black and white squares. A marker every 48 squares has a pattern found nowhere else on the page, so any part of the sheet in view shows where it belongs, even when tilted or curled. The data is scattered over the whole page and protected by an LDPC code that uses how dark each square looks, not just black or white, and adds up evidence from several pictures. The reader measures the blur in each picture and removes it, and the code's own checks tell it how far to trust each picture. About a third of a sheet can be missing in a clean scan; the app promises a quarter.
 
 Every PDF starts with a recovery guide that describes the format in full, including the source of a working decoder, so sheets can be read without this app. A test runs that printed decoder.
 

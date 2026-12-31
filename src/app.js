@@ -479,6 +479,7 @@ async function loop(me) {
   const flash = new Map(); // code text -> time it was first read
   let stuck = 0; // since when codes have been in view without any being readable
   let kind = '', kindAt = 0, faint = 0; // look for both formats until one turns up, then stay with it for a few seconds
+  let was = -1, stall = 0; // how far the sheet in view has been read, and since when that has not moved
   while (me === session) {
     if (video.readyState < 2 || document.hidden) { await new Promise((r) => setTimeout(r, 100)); continue; }
     const w = video.videoWidth, h = video.videoHeight;
@@ -500,7 +501,9 @@ async function loop(me) {
       for (const [x, y] of page.marks) { g.beginPath(); g.arc(x, y, now - (flash.get(h?.index) ?? -1e9) < 500 ? w / 60 : w / 120, 0, 7); g.fill(); }
       $('scan-note').textContent = page.bytes && !h ? 'That sheet is not from a Hardcopy backup.' : '';
       if (page.quality > 0.15) faint = 0; else faint ||= now;
-      if (!page.bytes) say(faint && now - faint > 1500 ? 'Hold still, or move closer' : `Reading: ${Math.round(page.have * 100)}%`, false);
+      if (page.bytes) continue;
+      if (page.have !== was) { was = page.have; stall = now; }
+      say((faint && now - faint > 1500) || now - stall > 6000 ? 'Hold still, or move closer' : `Reading: ${Math.round(page.have * 100)}%`, false);
     }
     for (const { text, p, h } of codes) {
       const r = h && accept(h);
@@ -543,7 +546,7 @@ async function readPhotos(list) {
       const at = (max) => { const k = Math.min(1, max / long), c = el('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) }), g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, c.width, c.height); return g.getImageData(0, 0, c.width, c.height); };
       // Returns true once everything the photo is likely to show has been read
       const pagesIn = async (image) => {
-        const { width, height } = image, { pages = [] } = await readPage({ fresh: true, photo: true, retry: sheet }, image); let undone = false;
+        const { width, height } = image, { pages = [] } = await readPage({ fresh: true, photo: true }, image); let undone = false;
         for (const page of pages) {
           sheet = true; const h = page.bytes && C.parseBytes(page.bytes); if (h) hits.set(`${h.key}/${h.index}`, h); else if (!page.bytes) { undone = true; part = Math.max(part, page.have); }
           const xs = page.marks.map((m) => m[0]), ys = page.marks.map((m) => m[1]); if ((Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys)) > 0.35 * width * height) close ||= !!h; // a close-up of this one, so ignore slivers of its neighbours

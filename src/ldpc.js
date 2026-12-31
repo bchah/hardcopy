@@ -25,7 +25,8 @@ export function encode({ n, k, m, start, vars }, info) {
   return out;
 }
 // llr > 0 means the bit is probably 0. Layered normalised min-sum. Returns bits, or null if it does not settle.
-export function decode({ n, m, start, vars }, llr, rounds = 60) {
+// hint, if given, receives what the checks say about each bit beyond what the bit said itself.
+export function decode({ n, m, start, vars }, llr, rounds = 60, hint) {
   const q = Float32Array.from(llr), msg = new Float32Array(vars.length), tmp = new Float32Array(64);
   for (let it = 0; it < rounds; it++) {
     let bad = 0;
@@ -40,7 +41,11 @@ export function decode({ n, m, start, vars }, llr, rounds = 60) {
       bad += par; m1 *= 0.8; m2 *= 0.8;
       for (let e = a; e < b; e++) { const x = tmp[e - a], y = e === at ? m2 : m1, s = (x < 0) !== (neg === 1) ? -y : y; msg[e] = s; q[vars[e]] = x + s; }
     }
-    if (!bad) { const out = new Uint8Array(n); for (let i = 0; i < n; i++) out[i] = q[i] < 0 ? 1 : 0; return out; }
+    if (!bad || it === rounds - 1) {
+      if (hint) for (let i = 0; i < n; i++) hint[i] = q[i] - llr[i];
+      if (bad) break;
+      const out = new Uint8Array(n); for (let i = 0; i < n; i++) out[i] = q[i] < 0 ? 1 : 0; return out;
+    }
   }
   return null;
 }

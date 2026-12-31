@@ -1,6 +1,6 @@
 // Reads a full-page sheet from a picture. Finds markers, works out which part of the page each belongs to from
 // the pattern around it, then follows the page marker by marker, so curled or tilted paper is handled piece by piece.
-import { T, TAGS, TAG_RING, PLACE_RING, layout } from './page.js';
+import { T, TAGS, TAG_RING, PLACE_RING, layout, trust } from './page.js';
 
 function solve(A, b) {
   const n = b.length;
@@ -73,7 +73,8 @@ export function reader(name) {
   if (!cache.has(name)) cache.set(name, build(layout(name)));
   return cache.get(name);
 }
-function build({ cols: COLS, rows: ROWS, W, nodes: NODES, place: PLACE, nodeAt, reserved }) {
+function build(l) {
+const { cols: COLS, rows: ROWS, W, H, nodes: NODES, place: PLACE, nodeAt } = l;
 
 // ---------- step 2: which marker is it? ----------
 const OFF = []; for (let y = -5; y <= 5; y++) for (let x = -5; x <= 5; x++) OFF.push([x, y]);
@@ -189,14 +190,15 @@ function localMap(pos, n, count = 8) { // from the nearest known markers
 }
 
 // ---------- step 3: how dark is each square, and how sure are we? ----------
-const S = T + 13, P = 2, Q = S + 2 * P, TAPS = 26;
-const known = (() => { // fixed squares within a cell, by offset from its top left marker's corner
-  const l = []; for (const [k, ox, oy] of [[0, 0, 0], [1, T, 0], [2, 0, T], [3, T, T]]) OFF.forEach(([x, y], i) => l.push([(oy + 6 + y) * S + ox + 6 + x, k, i])); return l;
-})();
-// Adds this picture's evidence to `dark` (one number per square; > 0 dark). Returns { cells, tag scores }
-function addEvidence(im, pos, dark, { cap = 7, trust = 0.7 } = {}) {
-  const g = new Float32Array(Q * Q), z = new Float32Array(Q * Q), I = new Float64Array((Q + 1) * (Q + 1)), J = new Float64Array((Q + 1) * (Q + 1)), row = new Float64Array(TAPS), val = new Float32Array(S * S), tagSum = new Float32Array(NODES * 48), tagN = new Uint8Array(NODES); let cells = 0, sure = 0;
-  const seen = new Map();
+// Blur spreads every square over its neighbours. measure() samples each square. detect() learns the blur from the
+// picture itself, then takes each square's neighbours back out of it, several times over as the guesses improve.
+const S = T + 13, P = 5, Q = S + 2 * P, B = 26, PW = W + 4, FIXED = new Float32Array(PW * (H + 4)).fill(-1); // with two squares of white paper all round
+for (let y = 0; y < H; y++) FIXED.fill(0, (y + 2) * PW + 2, (y + 2) * PW + 2 + W);
+for (let n = 0; n < NODES; n++) { const [nx, ny] = nodeAt(n); OFF.forEach(([x, y], i) => { FIXED[(ny + y + 2) * PW + nx + x + 2] = PLACE[n][i]; }); }
+const NEAR = []; for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) NEAR.push(y * PW + x);
+// Brightness of each square against its surroundings (z, < 0 dark), which squares were in view, and the page tag
+function measure(im, pos) {
+  const g = new Float32Array(Q * Q), I = new Float64Array((Q + 1) * (Q + 1)), J = new Float64Array((Q + 1) * (Q + 1)), z = new Float32Array(W * H), seen = new Uint8Array(W * H), tagSum = new Float32Array(48); let cells = 0;
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     const n0 = r * (COLS + 1) + c, ids = [n0, n0 + 1, n0 + COLS + 1, n0 + COLS + 2], have = ids.filter((i) => pos.has(i)); if (have.length < 2) continue;
     let map; const x0 = c * T, y0 = r * T;
@@ -207,33 +209,65 @@ function addEvidence(im, pos, dark, { cap = 7, trust = 0.7 } = {}) {
     if (any < Q * Q * 0.15) continue;
     for (let y = 0; y < Q; y++) for (let x = 0, s = 0, t = 0; x < Q; x++) { const v = g[y * Q + x]; s += v; t += v * v; I[(y + 1) * (Q + 1) + x + 1] = I[y * (Q + 1) + x + 1] + s; J[(y + 1) * (Q + 1) + x + 1] = J[y * (Q + 1) + x + 1] + t; }
     const box = (M, a, b, e, f) => M[f * (Q + 1) + e] - M[b * (Q + 1) + e] - M[f * (Q + 1) + a] + M[b * (Q + 1) + a];
-    for (let y = 0; y < Q; y++) for (let x = 0; x < Q; x++) { const a = Math.max(0, x - 5), b = Math.max(0, y - 5), e = Math.min(Q, x + 6), f = Math.min(Q, y + 6), k = (e - a) * (f - b), m = box(I, a, b, e, f) / k, sd = Math.sqrt(Math.max(0, box(J, a, b, e, f) / k - m * m)); z[y * Q + x] = (g[y * Q + x] - m) / (sd + 3); }
-    const fill = (i) => { const o = (((i / S) | 0) + P) * Q + (i % S) + P; let k = 0; for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) row[k++] = z[o + y * Q + x]; row[25] = 1; };
-    const ok = (i) => inside[(((i / S) | 0) + P) * Q + (i % S) + P];
-    const learn = (list, want, ridge) => { const A = Array.from({ length: TAPS }, () => new Float64Array(TAPS)), b = new Float64Array(TAPS); for (const i of list) { fill(i); const d = want(i); for (let p = 0; p < TAPS; p++) { const f = row[p], q = A[p]; b[p] += f * d; for (let k = p; k < TAPS; k++) q[k] += f * row[k]; } } for (let p = 0; p < TAPS; p++) { A[p][p] += ridge; for (let k = 0; k < p; k++) A[p][k] = A[k][p]; } return solve(A, b); };
-    const apply = (list, w) => { for (const i of list) { fill(i); let s = 0; for (let p = 0; p < TAPS; p++) s += row[p] * w[p]; val[i] = s; } };
-    const fixed = new Map(); for (const [i, k, j] of known) if (ok(i) && pos.has(ids[k])) fixed.set(i, PLACE[ids[k]][j]); if (fixed.size < 60) continue;
-    const quarters = [[], [], [], []]; for (let i = 0; i < S * S; i++) if (ok(i)) quarters[(i % S < S / 2 ? 0 : 1) + (i < (S >> 1) * S ? 0 : 2)].push(i);
-    let w = learn([...fixed.keys()], (i) => fixed.get(i), 12); if (!w) continue;
-    for (const l of quarters) apply(l, w);
-    for (let k = 0; k < 2; k++) for (const l of quarters) { if (l.length < 200) continue; const some = l.filter((i) => i % 3 === k || fixed.has(i)); w = learn(some, (i) => fixed.get(i) ?? Math.max(-1, Math.min(1, val[i] * 1.6)), 6); if (w) apply(l, w); }
     cells++;
-    for (const l of quarters) { // turn values into odds. Two humps at +-m with spread s; the fixed squares keep it honest
-      if (l.length < 60) continue; let a = 0, b = 0, e = 0, n = 0; for (const i of l) { const v = Math.abs(val[i]); a += v; b += v * v; if (fixed.has(i)) { n++; if (val[i] * fixed.get(i) < 0) e++; } }
-      a /= l.length; b /= l.length; let m2 = Math.max(0.02, 2 * a * a - b * 0.999); // rough split of centre and spread
-      m2 = Math.min(m2, a * a); const s2 = Math.max(0.01, b - m2), wrong = (e + 0.5) / (n + 1), odds = Math.log((1 - wrong) / wrong) + 2.2; // no more certain than the fixed squares allow
-      const gain = (2 * Math.sqrt(m2)) / s2; sure += l.length * Math.min(1, gain * a / 6);
-      for (const i of l) {
-        const x = i % S, y = (i / S) | 0, o = (y0 + y) * W + x0 + x, v = Math.max(-Math.min(cap, odds), Math.min(Math.min(cap, odds), gain * val[i])) * trust;
-        // cells overlap along markers' edges: keep the first answer only
-        if (!reserved[o]) { if (!((x >= T && c < COLS - 1) || (y >= T && r < ROWS - 1)) ) dark[o] += v; }
+    // cells overlap along markers' edges: the first cell on each square answers for it
+    for (let y = 0, ye = r < ROWS - 1 ? T : S; y < ye; y++) for (let x = 0, xe = c < COLS - 1 ? T : S; x < xe; x++) {
+      const o = (y + P) * Q + x + P; if (!inside[o]) continue;
+      const m = box(I, x, y, x + 11, y + 11) / 121, sd = Math.sqrt(Math.max(0, box(J, x, y, x + 11, y + 11) / 121 - m * m)), p = (y0 + y) * W + x0 + x;
+      z[p] = (g[o] - m) / (sd + 3); seen[p] = 1;
+    }
+  }
+  for (const n of pos.keys()) { const [nx, ny] = nodeAt(n); TAG_RING.forEach(([x, y], j) => { tagSum[j] -= z[(ny + y) * W + nx + x]; }); }
+  const tags = TAGS.map((t) => { let s = 0; for (let i = 0; i < 48; i++) s += tagSum[i] * t[i]; return s; }); let tag = 0, second = 1; for (let i = 0; i < 256; i++) if (tags[i] > tags[tag]) tag = i; second = tag === 0 ? 1 : 0; for (let i = 0; i < 256; i++) if (i !== tag && tags[i] > tags[second]) second = i;
+  return { z, seen, cells, tag, margin: tags[tag] / Math.max(1e-6, tags[second]) };
+}
+// Evidence for every square (> 0 dark), as honest odds. prior: what is known already, to start from.
+function detect(pic, prior, rounds = 4) {
+  const n = FIXED.length, x = Float32Array.from(FIXED), z = new Float32Array(n), seen = new Uint8Array(n), first = new Float32Array(n), rest = new Float32Array(n), out = new Float32Array(W * H), row = new Float64Array(B), tiles = COLS * ROWS;
+  const A = Array.from({ length: tiles + 1 }, () => new Float64Array(B * B)), b = Array.from({ length: tiles + 1 }, () => new Float64Array(B));
+  const each = (f) => { for (let y = 0, i = 0, o = 2 * PW + 2; y < H; y++, o += 4) for (let X = 0; X < W; X++, i++, o++) f(o, i); }; // o: with the white edge, i: without
+  each((o, i) => { z[o] = pic.z[i]; seen[o] = pic.seen[i]; if (prior) first[o] = prior[i]; if (seen[o] && !FIXED[o]) x[o] = Math.tanh(first[o] / 2 - z[o]); });
+  const blur = (t, base) => { const M = Array.from({ length: B }, (_, p) => A[t].slice(p * B, p * B + B)), v = Float64Array.from(b[t]); for (let p = 0; p < B; p++) { M[p][p] += base ? 15 : 1e-3; if (base) v[p] += 15 * base[p]; for (let q = 0; q < p; q++) M[p][q] = M[q][p]; } return solve(M, v); };
+  const tile = (o) => Math.min(ROWS - 1, ((((o / PW) | 0) - 2) / T) | 0) * COLS + Math.min(COLS - 1, (((o % PW) - 2) / T) | 0);
+  let scale = 0;
+  for (let round = 0; round < rounds; round++) {
+    // the blur: how much of each neighbour shows in a square (h), for the page and then for each cell
+    for (let t = 0; t <= tiles; t++) { A[t].fill(0); b[t].fill(0); }
+    each((o, i) => {
+      if (!seen[o] || (i + ((i / W) | 0)) & 1) return; let unsure = 0; // every other square is plenty
+      for (let k = 0; k < 25; k++) { const v = x[o + NEAR[k]]; row[k] = v; unsure += 1 - v * v; } row[25] = 1;
+      const t = tile(o), At = A[t], bt = b[t], w = 1 / (1 + unsure), zo = z[o];
+      for (let p = 0; p < B; p++) { const f = row[p] * w; if (!f) continue; bt[p] += f * zo; for (let q = p, a = p * B + p; q < B; q++, a++) At[a] += f * row[q]; }
+    });
+    for (let t = 0; t < tiles; t++) { for (let i = 0; i < B * B; i++) A[tiles][i] += A[t][i]; for (let i = 0; i < B; i++) b[tiles][i] += b[t][i]; }
+    const all = blur(tiles); if (!all) break;
+    for (let t = 0; t < tiles; t++) {
+      const h = blur(t, all) ?? all, c = t % COLS, r = (t / COLS) | 0, X0 = c * T + 2, Y0 = r * T + 2, X1 = c < COLS - 1 ? X0 + T : W + 2, Y1 = r < ROWS - 1 ? Y0 + T : H + 2;
+      // what the blur does not explain, here and just around
+      for (let y = Math.max(2, Y0 - 2); y < Math.min(H + 2, Y1 + 2); y++) for (let X = Math.max(2, X0 - 2); X < Math.min(W + 2, X1 + 2); X++) { const o = y * PW + X; if (!seen[o]) { rest[o] = 0; continue; } let s = h[25]; for (let k = 0; k < 25; k++) s += h[k] * x[o + NEAR[k]]; rest[o] = z[o] - s; }
+      let doubt = 0, e2 = 0, cnt = 0, h2 = 0; for (let k = 0; k < 25; k++) h2 += h[k] * h[k];
+      for (let y = Y0; y < Y1; y++) for (let X = X0; X < X1; X++) { const o = y * PW + X; if (!seen[o]) continue; cnt++; doubt += 1 - x[o] * x[o]; e2 += rest[o] * rest[o]; }
+      if (!cnt) continue; doubt /= cnt; const noise = Math.max(0.02, e2 / cnt - doubt * h2);
+      // best weights for reading one square from the 25 around it, given how unsure its neighbours still are
+      const hat = (dx, dy) => (dx < -2 || dx > 2 || dy < -2 || dy > 2 ? 0 : h[(dy + 2) * 5 + dx + 2]), R = Array.from({ length: 25 }, () => new Float64Array(25)), own = Float64Array.from({ length: 25 }, (_, j) => h[24 - j]), col = new Float64Array(25);
+      for (let ky = -4; ky <= 4; ky++) for (let kx = -4; kx <= 4; kx++) { if (!kx && !ky) continue; for (let j = 0; j < 25; j++) col[j] = hat(kx - (j % 5) + 2, ky - ((j / 5) | 0) + 2); for (let j = 0; j < 25; j++) if (col[j]) for (let k = 0; k < 25; k++) R[j][k] += doubt * col[j] * col[k]; }
+      for (let j = 0; j < 25; j++) R[j][j] += noise;
+      const f = solve(R, Float64Array.from(own)); if (!f) continue; let full = 0; for (let j = 0; j < 25; j++) full += f[j] * own[j];
+      for (let y = Y0; y < Y1; y++) for (let X = X0; X < X1; X++) {
+        const o = y * PW + X; if (!seen[o] || FIXED[o]) continue; let s = 0, got = 0;
+        for (let j = 0; j < 25; j++) { const q = o + NEAR[j]; if (seen[q]) { s += f[j] * (rest[q] + own[j] * x[o]); got += f[j] * own[j]; } }
+        out[(y - 2) * W + X - 2] = Math.max(-8, Math.min(8, 2 * s * Math.max(0, Math.min(1, got / full)))) || 1e-6;
       }
     }
-    ids.forEach((n, k) => { if (!pos.has(n)) return; const ox = (k & 1) * T + 6, oy = (k >> 1) * T + 6; TAG_RING.forEach(([x, y], j) => { const i = (oy + y) * S + ox + x; if (ok(i)) tagSum[n * 48 + j] = val[i]; }); });
+    scale = trust(l, out) || 0.5; const a = Math.max(0.1, scale); let open = 0, cnt = 0; // 0.5: the usual value, for when too little is in view to tell
+    each((o, i) => { if (seen[o] && !FIXED[o]) { x[o] = Math.tanh((a * out[i] + first[o]) / 2); open += 1 - x[o] * x[o]; cnt++; } });
+    if (open < 0.03 * cnt) break; // sharp picture: nothing left to improve
   }
-  const tags = TAGS.map((t) => { let s = 0; for (let i = 0; i < tagSum.length; i++) s += tagSum[i] * t[i % 48]; return s; }); let tag = 0, second = 1; for (let i = 0; i < 256; i++) if (tags[i] > tags[tag]) tag = i; second = tag === 0 ? 1 : 0; for (let i = 0; i < 256; i++) if (i !== tag && tags[i] > tags[second]) second = i;
-  return { cells, tag, margin: tags[tag] / Math.max(1e-6, tags[second]) };
+  for (let i = 0; i < out.length; i++) out[i] *= scale;
+  return out;
 }
+// Adds this picture's evidence to `dark` (one number per square; > 0 dark). Returns { cells, tag, margin }
+function addEvidence(im, pos, dark) { const s = measure(im, pos), one = detect(s); for (let i = 0; i < one.length; i++) dark[i] += one[i]; return s; }
 
-return { follow, track, fit, addEvidence };
+return { follow, track, fit, measure, detect, addEvidence };
 }

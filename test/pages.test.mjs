@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { layout, makePage, readPage, evidence, rng } from '../src/page.js';
+import { layout, makePage, readPage, evidence, trust, rng } from '../src/page.js';
 import { reader, candidates } from '../src/read.js';
 import { REFERENCE } from '../src/reference.js';
 import * as C from '../src/core.js';
@@ -53,5 +53,32 @@ test('a sheet is recognised as its own size and no other', () => {
     const im = { width: W, height: H, data }, cand = candidates(im);
     for (const other of ['easy', 'balanced', 'dense', 'tiny']) { const pos = reader(other).follow(im, null, cand), fit = pos ? reader(other).fit(im, pos) : 0; assert.ok(other === name ? fit > 0.5 : fit < 0.3, `${name} as ${other}: ${fit}`); }
   }
+});
+test('the checks say how far evidence can be believed', () => {
+  const l = layout('easy'), r = rng(6), grid = makePage(l, Uint8Array.from({ length: 900 }, rngByte(2)), 1);
+  const claim = (wrong) => Float32Array.from(grid, (v) => (v ? 4 : -4) * (r() < wrong ? -1 : 1)); // odds of e^4 claim 1.8% wrong
+  assert.ok(Math.abs(trust(l, claim(0.018)) - 1) < 0.15); assert.ok(Math.abs(trust(l, claim(0.1)) - Math.log(9) / 4) < 0.08); assert.ok(trust(l, claim(0.4)) < 0.2);
+  assert.equal(trust(l, claim(0.1).fill(0, 0, l.W * l.H * 0.6)), 0); // too little in view to tell
+});
+// A camera picture: a little tilted, out of focus by `blur` pixels, with noise
+function picture(l, grid, { w, h, blur, shift, seed }) {
+  const r = rng(seed), sharp = new Float32Array(w * h), mid = new Float32Array(w * h), data = new Uint8Array(w * h), m = Math.min(w / l.W, h / l.H) * 0.9, k = [];
+  for (let i = -4; i <= 4; i++) k.push(Math.exp((-i * i) / (2 * blur * blur))); const ks = k.reduce((a, b) => a + b);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) {
+    const X = (x + i / 2 + 0.25 - w / 2 - shift) / m, Y = (y + j / 2 + 0.25 - h / 2) / m, q = 1 + 0.06 * Y / l.H, u = Math.floor(X / q + l.W / 2), v = Math.floor(Y / q + l.H / 2);
+    sharp[y * w + x] += (u >= 0 && v >= 0 && u < l.W && v < l.H && grid[v * l.W + u] ? 45 : 215) / 4;
+  }
+  const at = (a, x, y) => a[Math.min(h - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0; for (let i = -4; i <= 4; i++) s += at(sharp, x + i, y) * k[i + 4]; mid[y * w + x] = s / ks; }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0; for (let i = -4; i <= 4; i++) s += at(mid, x, y + i) * k[i + 4]; data[y * w + x] = s / ks + (r() + r() + r() - 1.5) * 8; }
+  return { width: w, height: h, data };
+}
+test('a blurred sheet is read from a few pictures, and progress is honest until then', async () => {
+  const l = layout('easy'), data = Uint8Array.from({ length: l.bytes }, rngByte(12)), grid = makePage(l, data, 5); let reply;
+  globalThis.self = { postMessage: (m) => { reply = m; } }; await import('../src/pages.js');
+  const show = (k, blur) => { const g = picture(l, grid, { w: 480, h: 640, blur, shift: k * 3, seed: k + 1 }), rgba = new Uint8ClampedArray(g.data.length * 4); g.data.forEach((v, i) => rgba.fill(v, i * 4, i * 4 + 4)); self.onmessage({ data: { id: k, image: { ...g, data: rgba }, fresh: !k } }); return reply.pages[0]; };
+  for (let k = 0; k < 3; k++) { const { have } = show(k, 2.2); assert.ok(have < 0.9, `claims ${have} from pictures too blurred to read`); }
+  let page; for (let k = 3; k < 6 && !page?.bytes; k++) page = show(k, 1.3);
+  assert.deepEqual(page.bytes, data);
 });
 const rngByte = (s) => { const r = rng(s); return () => r() * 256; };
