@@ -40,7 +40,9 @@ test('a backup on full pages comes back with a sheet missing', () => {
   const p = C.plan(c.length, { shardMax: l.bytes - C.OVERHEAD, spare: 0.2, perSheet: 1, whole: true }), set = C.makeSet(c, p, 1, 1); assert.deepEqual([p.K, p.N, p.canLoseSheets], [4, 5, 1]);
   let got; for (const i of [4, 0, 3, 1]) { const h = C.parseBytes(readPage(l, Float32Array.from(makePage(l, set.bytes(i), i), (v) => (v ? 5 : -5)))); assert.equal(h.index, i); got ??= new C.Collector(h); got.add(h); }
   assert.ok(got.complete); assert.deepEqual(C.unpack(got.join()).files[0].data, files[0].data);
-  assert.equal(C.plan(100, { shardMax: 5000, spare: 0.5, perSheet: 1, whole: true }).N, 1);
+  const sheets = (n, spare) => C.plan(n * 5000, { shardMax: 5000, spare, perSheet: 1, whole: true }).N;
+  assert.deepEqual([1, 2, 5, 6, 10].map((n) => [sheets(n, 0), sheets(n, 0.2), sheets(n, 0.5)]), [[1, 1, 2], [2, 3, 3], [5, 6, 8], [6, 8, 9], [10, 12, 15]]);
+  const bare = C.plan(5000, { shardMax: 900, spare: 0, perSheet: 12 }); assert.deepEqual([bare.K, bare.N, bare.canLose, bare.canLoseSheets], [6, 6, 0, 0]); // QR
 });
 test('a sheet is recognised as its own size and no other', () => {
   for (const name of ['easy', 'balanced', 'dense', 'tiny']) {

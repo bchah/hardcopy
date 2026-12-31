@@ -139,10 +139,10 @@ const groupData = (K, G, g) => Math.ceil((K - g) / G);
 
 export function plan(length, { shardMax, spare, perSheet, whole }) { // whole: each sheet is one shard
   const K = Math.max(1, Math.ceil(length / shardMax));
-  let N = K + Math.max(K === 1 ? 1 : 2, Math.ceil(K * spare));
+  let N = spare ? K + Math.max(K === 1 ? 1 : 2, Math.ceil(K * spare)) : K;
   // Spares are free until the sheet is full, but don't bury a tiny note in copies.
-  // A full-page sheet repairs its own damage, so a single one needs no spare.
-  if (whole) N = K === 1 ? 1 : K + Math.ceil(K * spare); else N = Math.min(Math.ceil(N / perSheet) * perSheet, Math.max(N, K + Math.max(2, K)));
+  // A full-page sheet repairs its own damage, so a single one only gets a spare at 1:2 or more.
+  if (whole) N = K === 1 && spare < 0.5 ? 1 : K + Math.ceil(K * spare); else if (spare) N = Math.min(Math.ceil(N / perSheet) * perSheet, Math.max(N, K + Math.max(2, K)));
   const G = Math.ceil(N / 255);
   let minSpare = Infinity;
   for (let g = 0; g < G; g++) minSpare = Math.min(minSpare, Math.ceil((N - g) / G) - groupData(K, G, g));

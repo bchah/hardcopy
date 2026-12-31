@@ -48,7 +48,7 @@ const cut = (s, n) => (s.length > n ? s.slice(0, n - 3) + '...' : s);
 function pageOps(set, i, o) {
   const [W, H] = PAPERS[o.paper], l = layout(o.density.page), n = Math.max(l.W, l.H), s = l.mm * MM, x = (W - l.W * s) / 2, y = (H - l.H * s) / 2 + 9, right = W - x;
   const grid = makePage(l, set.bytes(i), (i + parseInt(set.id.slice(0, 2), 16)) & 255); // neighbouring sheets get different tags
-  const lose = set.canLoseSheets ? `Any ${set.canLoseSheets === 1 ? 'one sheet' : `${set.canLoseSheets} sheets`} can be missing` : 'Up to a quarter of the sheet can be damaged';
+  const lose = set.canLoseSheets ? `Any ${set.canLoseSheets === 1 ? 'one sheet' : `${set.canLoseSheets} sheets`} can be missing` : set.N > 1 ? 'Every sheet is needed' : 'Up to a quarter of the sheet can be damaged';
   return [
     { t: cut(o.title, 56), x, y: y - 20, s: 12, b: 1 },
     { t: `Sheet ${i + 1} of ${set.N}${i >= set.K ? ' (spare)' : ''}`, x: right, y: y - 20, s: 12, b: 1, right: 1 },
@@ -66,7 +66,7 @@ export function sheetOps(set, sheet, o) {
   const ops = [
     { t: cut(o.title, 58), x: LEFT, y: TOP + 11, s: 13, b: 1 },
     { t: `Sheet ${sheet + 1} of ${set.sheets}`, x: W - LEFT, y: TOP + 11, s: 13, b: 1, right: 1 },
-    { t: `Backup ${set.id}   Printed ${o.date}   Codes ${first + 1}-${last} of ${set.N}   Any ${set.canLose} can be missing${o.locked ? '   Password needed' : ''}`, x: LEFT, y: TOP + 23, s: 8 },
+    { t: `Backup ${set.id}   Printed ${o.date}   Codes ${first + 1}-${last} of ${set.N}   ${set.canLose ? `Any ${set.canLose} can be missing` : 'Every code is needed'}${o.locked ? '   Password needed' : ''}`, x: LEFT, y: TOP + 23, s: 8 },
     { line: [LEFT, TOP + 29, W - LEFT, TOP + 29] },
     { t: 'Hardcopy sheet. Open the Hardcopy app or hardcopy.html, choose Scan, and point a camera at the codes in any order. No app? See the recovery guide.', x: LEFT, y: H - TOP - 1, s: 7 },
   ];
@@ -96,7 +96,7 @@ export function guidePages(set, o) {
   say('The easy way', 13, 1);
   say('1. Open the installed Hardcopy app on a phone, or hardcopy.html in a computer browser. Both work without the internet. Keep a copy on a USB stick stored with these sheets.');
   say(`2. Choose Scan. Use the camera, or add photos of the sheets. Any order works${page ? '' : ', and several codes can be in view at once'}.`);
-  say(`3. The files appear as soon as enough ${unit}s are read${o.locked ? ' and you enter the password' : ''}. ${page ? `Up to a quarter of each sheet can be damaged${set.canLose ? `, and any ${set.canLose} of the ${set.N} sheets can be missing` : ''}` : `Any ${set.canLose} of the ${set.N} codes can be missing or damaged`}.`, 9.5, 0, 12);
+  say(`3. The files appear as soon as enough ${unit}s are read${o.locked ? ' and you enter the password' : ''}. ${page ? `Up to a quarter of each sheet can be damaged${set.canLose ? `, and any ${set.canLose} of the ${set.N} sheets can be missing` : ''}` : set.canLose ? `Any ${set.canLose} of the ${set.N} codes can be missing or damaged` : 'Every code is needed'}.`, 9.5, 0, 12);
   say('Without hardcopy.html', 13, 1);
   say(page ? 'Everything needed to write a new decoder is here and on the next page. All integers are big-endian.' : 'Everything needed to write a new decoder is below. Every code is ordinary QR text that any QR reader can read. All integers are big-endian.', 9.5, 0, 8);
   for (const t of [
