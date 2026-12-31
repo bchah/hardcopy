@@ -1,6 +1,6 @@
 // Reads test sheets B and C. Keeps adding evidence from every picture until the page can be rebuilt.
-import { layout, evidence, readPage } from './page.js';
-import { reader } from './read.js';
+import { layout, evidence, readPage } from '../src/page.js';
+import { reader } from '../src/read.js';
 import { TESTS, pageData } from './set.js';
 let test, l, r, dark, last, want;
 self.onmessage = ({ data: { start, id, gray } }) => {

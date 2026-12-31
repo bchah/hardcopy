@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { layout, makePage, readPage, evidence, rng } from '../src/page.js';
+import { reader, candidates } from '../src/read.js';
+import { REFERENCE } from '../src/reference.js';
+import * as C from '../src/core.js';
+
+for (const name of ['easy', 'balanced', 'dense']) test(`full-page format (${name}) survives a missing third, and says when it cannot be read`, () => {
+  const l = layout(name), r = rng(1), data = Uint8Array.from({ length: l.bytes - 5 }, () => r() * 256), grid = makePage(l, data, 9);
+  const see = (missing) => Float32Array.from(grid, (v, i) => (Math.floor(i / l.W) < l.H * missing ? 0 : v ? 6 : -6)); // top part torn off
+  assert.deepEqual(readPage(l, see(0.33)), data);
+  assert.ok(evidence(l, see(0.6)) < 1); assert.equal(readPage(l, see(0.6)), null);
+});
+test('full-page format reads a tilted, blurred picture at any quarter turn', () => {
+  const l = layout('balanced'), data = Uint8Array.from({ length: l.bytes }, (_, i) => (i * 31) & 255), grid = makePage(l, data, 42);
+  const W = 1000, H = 1240, im = { width: W, height: H, data: new Uint8Array(W * H) };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let s = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+      const X = x - 30 + i * 0.8, Y = y - 30 + j * 0.8, w = 1 - 0.0002 * X - 0.0001 * Y, u = Math.floor(X / 2.9 / w * 0.9), v = Math.floor(Y / 2.9 / w * 0.9);
+      s += u >= 0 && v >= 0 && u < l.W && v < l.H && grid[v * l.W + u] ? 50 : 205;
+    }
+    im.data[y * W + x] = s / 9;
+  }
+  const turned = (p) => { const o = { width: p.height, height: p.width, data: new Uint8Array(p.data.length) }; for (let y = 0; y < p.height; y++) for (let x = 0; x < p.width; x++) o.data[x * o.width + (p.height - 1 - y)] = p.data[y * p.width + x]; return o; };
+  let p = im; const read = reader('balanced');
+  for (let k = 0; k < 4; k++, p = turned(p)) {
+    const pos = read.follow(p); assert.ok(pos, `turn ${k}`);
+    const dark = new Float32Array(l.W * l.H), { tag } = read.addEvidence(p, pos, dark);
+    assert.equal(tag, 42); assert.deepEqual(readPage(l, dark), data);
+  }
+  assert.equal(read.follow({ width: 600, height: 600, data: Uint8Array.from({ length: 360000 }, (_, i) => (i * 7919) >> 5) }), null);
+});
+test('the decoder printed in the recovery guide reads damaged sheets', () => {
+  const readSheet = new Function(`${REFERENCE}; return readSheet;`)(), l = layout('easy'), data = Uint8Array.from({ length: l.bytes - 9 }, (_, i) => (i * 77 + (i >> 6)) & 255), grid = makePage(l, data, 3), r = rng(5);
+  const g = Array.from(grid, (v, i) => (Math.floor(i / l.W) < l.H * 0.2 ? 0 : (v ? 1 : -1) * (r() < 0.02 ? -1 : 1) * 3)); // a fifth missing, 2% wrong
+  assert.deepEqual(Uint8Array.from(readSheet(g, l.W, l.H, l.blocks)), data);
+});
+test('a backup on full pages comes back with a sheet missing', () => {
+  const l = layout('balanced'), files = [{ path: 'x.bin', data: Uint8Array.from({ length: 30000 }, rngByte(8)) }], c = C.pack(files, 'files');
+  const p = C.plan(c.length, { shardMax: l.bytes - C.OVERHEAD, spare: 0.2, perSheet: 1, whole: true }), set = C.makeSet(c, p, 1, 1); assert.deepEqual([p.K, p.N, p.canLoseSheets], [4, 5, 1]);
+  let got; for (const i of [4, 0, 3, 1]) { const h = C.parseBytes(readPage(l, Float32Array.from(makePage(l, set.bytes(i), i), (v) => (v ? 5 : -5)))); assert.equal(h.index, i); got ??= new C.Collector(h); got.add(h); }
+  assert.ok(got.complete); assert.deepEqual(C.unpack(got.join()).files[0].data, files[0].data);
+  assert.equal(C.plan(100, { shardMax: 5000, spare: 0.5, perSheet: 1, whole: true }).N, 1);
+});
+test('a sheet is recognised as its own size and no other', () => {
+  for (const name of ['easy', 'balanced', 'dense']) {
+    const l = layout(name), grid = makePage(l, Uint8Array.from({ length: 900 }, rngByte(4)), 77), m = 3, W = l.W * m + 60, H = l.H * m + 60, data = new Uint8Array(W * H).fill(210);
+    for (let y = 0; y < l.H * m; y++) for (let x = 0; x < l.W * m; x++) if (grid[Math.floor(y / m) * l.W + Math.floor(x / m)]) data[(y + 30) * W + x + 30] = 40;
+    const im = { width: W, height: H, data }, cand = candidates(im);
+    for (const other of ['easy', 'balanced', 'dense']) { const pos = reader(other).follow(im, null, cand), fit = pos ? reader(other).fit(im, pos) : 0; assert.ok(other === name ? fit > 0.5 : fit < 0.3, `${name} as ${other}: ${fit}`); }
+  }
+});
+const rngByte = (s) => { const r = rng(s); return () => r() * 256; };

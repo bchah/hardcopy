@@ -1,4 +1,5 @@
-// Hardcopy format v1: pack files -> container -> shards (with spares) -> QR text, and back.
+// Hardcopy format v1: pack files -> container -> shards (with spares), and back. A shard is the content of one QR
+// code, or of one whole full-page sheet.
 import { deflateSync, inflateSync, strToU8, strFromU8 } from 'fflate';
 
 export const PREFIX = 'HCP1:';
@@ -136,11 +137,12 @@ export const safePath = (p) => String(p).split(/[\\/]+/).filter((s) => s && s !=
 // Code i belongs to group i % G at position floor(i / G). Codes below K carry data, the rest are spares.
 const groupData = (K, G, g) => Math.ceil((K - g) / G);
 
-export function plan(length, { shardMax, spare, perSheet }) {
+export function plan(length, { shardMax, spare, perSheet, whole }) { // whole: each sheet is one shard
   const K = Math.max(1, Math.ceil(length / shardMax));
   let N = K + Math.max(K === 1 ? 1 : 2, Math.ceil(K * spare));
   // Spares are free until the sheet is full, but don't bury a tiny note in copies.
-  N = Math.min(Math.ceil(N / perSheet) * perSheet, Math.max(N, K + Math.max(2, K)));
+  // A full-page sheet repairs its own damage, so a single one needs no spare.
+  if (whole) N = K === 1 ? 1 : K + Math.ceil(K * spare); else N = Math.min(Math.ceil(N / perSheet) * perSheet, Math.max(N, K + Math.max(2, K)));
   const G = Math.ceil(N / 255);
   let minSpare = Infinity;
   for (let g = 0; g < G; g++) minSpare = Math.min(minSpare, Math.ceil((N - g) / G) - groupData(K, G, g));
@@ -157,9 +159,10 @@ export function makeSet(container, p, cols, rows) {
     s.set(container.subarray(i * size, (i + 1) * size));
     return s;
   };
-  return {
+  const set = {
     ...p, id: hex(id),
-    text(i) {
+    text: (i) => PREFIX + b45encode(set.bytes(i)),
+    bytes(i) {
       let s;
       if (i < K) s = data(i);
       else {
@@ -174,17 +177,20 @@ export function makeSet(container, p, cols, rows) {
       dv.setUint32(13, length);
       b.set(s, 17);
       dv.setUint32(17 + size, crc32(b.subarray(0, 17 + size)));
-      return PREFIX + b45encode(b);
+      return b;
     },
   };
+  return set;
 }
 
 export function parseCode(text) {
   const prefix = [PREFIX, OLD_PREFIX].find((p) => text.startsWith(p));
   if (!prefix) return null;
-  const b = b45decode(text.slice(prefix.length));
+  return parseBytes(b45decode(text.slice(prefix.length)));
+}
+export function parseBytes(b) {
   if (!b || b.length <= OVERHEAD || b[0] !== 1) return null;
-  const dv = new DataView(b.buffer), end = b.length - 4;
+  const dv = new DataView(b.buffer, b.byteOffset, b.length), end = b.length - 4;
   if (crc32(b.subarray(0, end)) !== dv.getUint32(end)) return null;
   const h = {
     id: hex(b.subarray(1, 5)), index: dv.getUint16(5), K: dv.getUint16(7), N: dv.getUint16(9),

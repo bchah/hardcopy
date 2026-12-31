@@ -1,13 +1,13 @@
-// Experimental full-page format. One grid of squares covers the page. A marker sits every 48 squares; around each
+// Full-page format. One grid of squares covers the page. A marker sits every 48 squares; around each
 // marker is a pattern unique to that spot, so any part of a page in view says where it belongs. The data is spread
 // over the whole page at random, so losing one area costs a little of everything instead of all of something.
-import { crc32 } from '../src/core.js';
+import { crc32 } from './core.js';
 export { rng } from './ldpc.js';
 import { rng, makeCode, encode, decode } from './ldpc.js';
 
 export const T = 48, MARK = 13; // squares between markers, and the width of a marker with its patterns
-// 'even' has the same square size and the same data per page as the Balanced QR sheet; 'dense' has smaller squares
-export const LAYOUTS = { even: { cols: 7, rows: 9, mm: 0.54, blocks: 5, seed: 101 }, dense: { cols: 9, rows: 12, mm: 0.423, blocks: 9, seed: 404 } };
+// Everything here is printed on people's sheets: changing any number makes existing sheets unreadable
+export const LAYOUTS = { easy: { cols: 5, rows: 7, mm: 0.7, blocks: 3, seed: 505 }, balanced: { cols: 7, rows: 9, mm: 0.54, blocks: 5, seed: 101 }, dense: { cols: 9, rows: 12, mm: 0.423, blocks: 9, seed: 404 } };
 const RATE = 0.533; // share of the squares carrying data; the rest repairs damage
 const ring = (d) => { const o = []; for (let y = -d; y <= d; y++) for (let x = -d; x <= d; x++) if (Math.max(Math.abs(x), Math.abs(y)) === d) o.push([x, y]); return o; };
 export const TAG_RING = ring(6), PLACE_RING = ring(5);

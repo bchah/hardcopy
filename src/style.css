@@ -88,3 +88,11 @@ progress{width:100%;accent-color:var(--ink)}
 #result img{max-width:100%;max-height:60vh;display:block;margin:0 0 16px}
 @media (max-width:860px){#make{grid-template-columns:minmax(0,1fr);gap:24px}.stack{max-width:260px;width:100%}}
 @media (max-width:520px){body:has(#scan.live) .tagline{display:none}.pass{flex-wrap:wrap}.pass input{flex:1 0 100%}nav{width:100%}nav button{flex:1}.opts{grid-template-columns:1fr 1fr}.cam-tools{padding:8px;gap:6px}.cam-tools button{padding:8px 12px}}
+.legacy{grid-column:1/-1;position:relative;display:flex;align-items:center;gap:8px;width:fit-content;max-width:100%}
+.legacy label{display:flex;align-items:center;gap:8px;min-height:44px;font-weight:600;cursor:pointer}.legacy input{width:20px;height:20px;margin:0;accent-color:var(--ink)}
+.tag{font-size:12px;font-weight:600;color:var(--soft);border:1px solid var(--soft);border-radius:4px;padding:0 6px}
+#qr-why{min-height:0;width:28px;height:28px;padding:0;border-radius:50%;position:relative}#qr-why::after{content:"";position:absolute;inset:-9px}
+.tip{position:absolute;left:0;bottom:calc(100% + 6px);z-index:5;width:min(400px,calc(100vw - 32px));margin:0;padding:12px 16px;border-radius:6px;background:var(--ink);color:var(--on);font-size:15px;visibility:hidden;opacity:0;transition:opacity .12s}
+.legacy:hover:not(.shut) .tip,.legacy:focus-within:has(:focus-visible):not(.shut) .tip,.legacy.open .tip{visibility:visible;opacity:1}
+@media (hover:none){.legacy:hover:not(.open) .tip{visibility:hidden;opacity:0}}
+.mini.whole i{display:block}.mini.whole b{display:block;aspect-ratio:.78}

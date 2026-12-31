@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 const common = { bundle: true, minify: true, write: false, format: 'iife', target: 'es2022', loader: { '.wasm': 'binary' }, legalComments: 'none', logLevel: 'error', external: ['module', 'node:*'] };
 const bundle = async (f) => (await build({ ...common, entryPoints: [f] })).outputFiles[0].text;
-const workers = { 'worker:scan': await bundle('src/worker.js'), 'worker:jobs': await bundle('src/jobs.js') };
+const workers = { 'worker:scan': await bundle('src/worker.js'), 'worker:pages': await bundle('src/pages.js'), 'worker:jobs': await bundle('src/jobs.js') };
 const app = (await build({ ...common, entryPoints: ['src/app.js'], plugins: [{ name: 'worker-source', setup(b) {
   b.onResolve({ filter: /^worker:/ }, ({ path }) => ({ path, namespace: 'w' }));
   b.onLoad({ filter: /.*/, namespace: 'w' }, ({ path }) => ({ contents: workers[path], loader: 'text' }));

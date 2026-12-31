@@ -1,4 +1,4 @@
-// Reads the experimental page from a picture. Finds markers, works out which part of the page each belongs to from
+// Reads a full-page sheet from a picture. Finds markers, works out which part of the page each belongs to from
 // the pattern around it, then follows the page marker by marker, so curled or tilted paper is handled piece by piece.
 import { T, TAGS, TAG_RING, PLACE_RING, layout } from './page.js';
 
@@ -33,14 +33,17 @@ function at(im, x, y) {
 }
 
 // ---------- step 1: dark blobs, five squares wide, with a light moat two squares wide ----------
+// Returns groups by size: in a sharp picture, specks within the data look like tiny markers and would crowd out the
+// real ones if all sizes competed.
 export function candidates(im) {
   const { width: w, height: h, data } = im, w1 = w + 1, I = new Float64Array(w1 * (h + 1)), J = new Float64Array(w1 * (h + 1));
   for (let y = 0; y < h; y++) for (let x = 0, r = 0, q = 0; x < w; x++) { const v = data[y * w + x]; r += v; q += v * v; I[(y + 1) * w1 + x + 1] = I[y * w1 + x + 1] + r; J[(y + 1) * w1 + x + 1] = J[y * w1 + x + 1] + q; }
   const box = (M, x, y, k) => { const a = x - k, b = (y - k) * w1, c = x + k, d = (y + k) * w1; return M[d + c] - M[b + c] - M[d + a] + M[b + a]; };
-  const all = [];
+  const sizes = [];
   for (let m = 1.3; m < 12; m *= 1.25) { // m: pixels per square
     const a = Math.max(2, Math.round(2.4 * m)), b = Math.round(4.6 * m), c = Math.round(9 * m), st = Math.max(1, Math.round(m * 0.7)), na = 4 * a * a, nb = 4 * b * b - na, nc = 4 * c * c;
     if (2 * c >= Math.min(w, h)) break;
+    const all = []; sizes.push(all);
     const cols = Math.floor((w - 2 * c) / st), rows = Math.floor((h - 2 * c) / st), f = new Float32Array(cols * rows);
     for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
       const x = c + i * st, y = c + j * st, A = box(I, x, y, a), diff = (box(I, x, y, b) - A) / nb - A / na; if (diff < 12) continue;
@@ -53,9 +56,13 @@ export function candidates(im) {
       all.push({ x: c + (i + sub(f[o - 1], f[o + 1])) * st, y: c + (j + sub(f[o - cols], f[o + cols])) * st, s: v, m });
     }
   }
-  all.sort((p, q) => q.s - p.s);
-  const out = []; for (const p of all) { if (out.every((o) => Math.hypot(o.x - p.x, o.y - p.y) > 5 * Math.max(o.m, p.m))) out.push(p); if (out.length >= 160) break; }
-  return out;
+  const groups = []; // four neighbouring sizes each, enough for a steeply tilted page
+  for (let k = 0; k === 0 || k + 2 < sizes.length; k += 2) {
+    const all = sizes.slice(k, k + 4).flat().sort((p, q) => q.s - p.s), out = [];
+    for (const p of all) { if (out.every((o) => Math.hypot(o.x - p.x, o.y - p.y) > 5 * Math.max(o.m, p.m))) out.push(p); if (out.length >= 160) break; }
+    if (out.length >= 5) groups.push(out);
+  }
+  return groups;
 }
 
 const cache = new Map();
@@ -84,22 +91,29 @@ function refine(im, map, node, reach) { // best small shift, in squares
   return { s: best, p: map(nx + bx + 0.5, ny + by + 0.5) };
 }
 // Join markers into a lattice first, then ask all of them together where on the page they are
-function firstFix(im, cand) {
-  let best = { s: 0 };
-  for (const a of cand.slice(0, 10)) {
-    const near = cand.filter((b) => b !== a).map((b) => ({ dx: b.x - a.x, dy: b.y - a.y, d: Math.hypot(b.x - a.x, b.y - a.y) })).filter((v) => v.d > 22 * a.m && v.d < 85 * a.m).sort((p, q) => p.d - q.d).slice(0, 6);
-    let grid = null;
-    for (const u of near) for (const v of near) {
-      if (u.dx * v.dy - u.dy * v.dx < 0.5 * u.d * v.d || u.d > 2.2 * v.d || v.d > 2.2 * u.d) continue;
-      const g = lattice(cand, a, u, v); if (!grid || g.cost > grid.cost) grid = g;
-    }
-    if (!grid || grid.at.size < 5) continue;
+function firstFix(im, groups) {
+  let best = { s: 0, next: 0 };
+  for (const grid of groups.grids ??= groups.flatMap((g) => lattices(g).sort((a, b) => b.cost - a.cost).slice(0, 7))) { // same for every page size
     const r = locate(im, grid); if (r.s > best.s) best = { ...r, grid };
-    if (best.s > 6 && best.s > 1.5 * best.next) break;
+    if (best.s > 6 && best.s > 0.5 * best.grid.at.size && best.s > 1.5 * best.next) break;
   }
   if (best.s < 2.2 || best.s < 1.35 * best.next) return null;
   const pos = new Map(); for (const [k, p] of best.grid.at) { const [i, j] = turn(k, best.r), c = i + best.dc, r = j + best.dr; if (c >= 0 && r >= 0 && c <= COLS && r <= ROWS) pos.set(r * (COLS + 1) + c, [p.x, p.y]); }
   return pos;
+}
+function lattices(cand) {
+  const out = [];
+  for (const a of cand.slice(0, 16)) {
+    const near = cand.filter((b) => b !== a).map((b) => ({ dx: b.x - a.x, dy: b.y - a.y, d: Math.hypot(b.x - a.x, b.y - a.y) })).filter((v) => v.d > 22 * a.m && v.d < 85 * a.m).sort((p, q) => p.d - q.d).slice(0, 6);
+    let grid = null;
+    for (const u of near) for (const v of near) {
+      if (u.dx * v.dy - u.dy * v.dx < 0.5 * u.d * v.d || u.d > 2.2 * v.d || v.d > 2.2 * u.d) continue;
+      const g = lattice(cand, a, u, v); g.cost *= 0.6 + 0.4 * (u.dx * v.dy - u.dy * v.dx) / (u.d * v.d); // a diagonal reading fits the same markers, so prefer square-on
+      if (!grid || g.cost > grid.cost) grid = g;
+    }
+    if (grid?.at.size >= 5) out.push(grid);
+  }
+  return out;
 }
 const key = (i, j) => (i + 50) * 100 + j + 50, turn = (k, r) => { let i = Math.floor(k / 100) - 50, j = (k % 100) - 50; for (; r; r--) [i, j] = [-j, i]; return [i, j]; };
 function lattice(cand, a, u, v) {
@@ -129,11 +143,12 @@ function locate(im, { at: grid }) {
   const k = Math.floor(id / 4); return { s, next, r: id % 4, dc: Math.floor(k / 100) - 50, dr: (k % 100) - 50 };
 }
 // Follow the page outwards from one known marker. Returns picture positions of all markers found.
-function follow(im, hint) {
+const track = (im, hint) => follow(im, hint, []);
+function follow(im, hint, cand) {
   let pos = new Map(); const tried = new Map();
   if (hint) { let ok = 0; for (const n of hint.keys()) { const h = localMap(hint, n), r = h && refine(im, h, n, 1.6); if (r && r.s > 0.6) { pos.set(n, r.p); ok++; } } if (ok < 4) pos.clear(); }
   if (!pos.size) {
-    const fix = firstFix(im, candidates(im)); if (!fix) return null;
+    const fix = firstFix(im, cand ?? candidates(im)); if (!fix) return null;
     for (const n of fix.keys()) { const h = localMap(fix, n), r = h && refine(im, h, n, 1.6); if (r && r.s > 0.45) pos.set(n, r.p); }
     if (pos.size < 4) return null;
   }
@@ -152,6 +167,16 @@ function follow(im, hint) {
     }
   }
   return pos.size >= 4 ? pos : null;
+}
+// How well the place patterns alone match, about 0 for the wrong page size and up to 1. The solid marker centres look
+// the same on every size, so they are left out.
+function fit(im, pos) {
+  let sum = 0, n = 0;
+  for (const i of pos.keys()) {
+    const map = localMap(pos, i); if (!map) continue; const [nx, ny] = nodeAt(i), z = PLACE_RING.map(([x, y]) => -at(im, ...map(nx + x + 0.5, ny + y + 0.5)));
+    const m = z.reduce((a, b) => a + b) / 40, sd = Math.sqrt(z.reduce((a, b) => a + (b - m) ** 2, 0)); let s = 0; for (let q = 0; q < 40; q++) s += (z[q] - m) * RINGS[i][q]; sum += s / (sd + 5); n++;
+  }
+  return n ? sum / n : 0;
 }
 function localMap(pos, n, count = 8) { // from the nearest known markers
   const c = n % (COLS + 1), r = Math.floor(n / (COLS + 1));
@@ -207,5 +232,5 @@ function addEvidence(im, pos, dark, { cap = 7, trust = 0.7 } = {}) {
   return { cells, tag, margin: tags[tag] / Math.max(1e-6, tags[second]) };
 }
 
-return { follow, addEvidence };
+return { follow, track, fit, addEvidence };
 }

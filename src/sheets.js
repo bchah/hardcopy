@@ -2,6 +2,8 @@
 import qrcode from 'qrcode-generator';
 import { zlibSync } from 'fflate';
 import { bytesForChars, OVERHEAD, PREFIX } from './core.js';
+import { layout, makePage } from './page.js';
+import { REFERENCE } from './reference.js';
 
 const MM = 72 / 25.4;
 export const PAPERS = { letter: [612, 792], a4: [595.28, 841.89] };
@@ -12,7 +14,9 @@ export const DENSITIES = {
   balanced: { cols: 3, rows: 4, version: 22, chars: 1460 },
   dense: { cols: 4, rows: 5, version: 21, chars: 1352 },
 };
-export const shardMax = (d) => bytesForChars(d.chars - PREFIX.length) - OVERHEAD;
+// Full-page sheets: one shard fills the page
+export const PAGES = Object.fromEntries(['easy', 'balanced', 'dense'].map((name) => [name, { cols: 1, rows: 1, page: name }]));
+export const shardMax = (d) => (d.page ? layout(d.page).bytes : bytesForChars(d.chars - PREFIX.length)) - OVERHEAD;
 
 // When codes are not full, use the space for stronger error correction
 export function levelFor(text, version) {
@@ -41,7 +45,21 @@ export function oldCodeSize(paper, d, modules) {
 }
 
 const cut = (s, n) => (s.length > n ? s.slice(0, n - 3) + '...' : s);
+function pageOps(set, i, o) {
+  const [W, H] = PAPERS[o.paper], l = layout(o.density.page), n = Math.max(l.W, l.H), s = l.mm * MM, x = (W - l.W * s) / 2, y = (H - l.H * s) / 2 + 9, right = W - x;
+  const grid = makePage(l, set.bytes(i), (i + parseInt(set.id.slice(0, 2), 16)) & 255); // neighbouring sheets get different tags
+  const lose = set.canLoseSheets ? `Any ${set.canLoseSheets === 1 ? 'one sheet' : `${set.canLoseSheets} sheets`} can be missing` : 'Up to a quarter of the sheet can be damaged';
+  return [
+    { t: cut(o.title, 56), x, y: y - 20, s: 12, b: 1 },
+    { t: `Sheet ${i + 1} of ${set.N}${i >= set.K ? ' (spare)' : ''}`, x: right, y: y - 20, s: 12, b: 1, right: 1 },
+    { t: `Backup ${set.id}   Printed ${o.date}   ${lose}${o.locked ? '   Password needed' : ''}`, x, y: y - 9, s: 8 },
+    { t: `${l.W} x ${l.H}, ${l.blocks} blocks`, x: right, y: y - 9, s: 8, right: 1 },
+    { q: { n, dark: (r, c) => r < l.H && c < l.W && grid[r * l.W + c] === 1 }, x, y, s: n * s },
+    { t: 'Hardcopy sheet. Open the Hardcopy app or hardcopy.html, choose Scan, and point a camera at the page. No app? See the recovery guide.', x, y: y + l.H * s + 11, s: 7 },
+  ];
+}
 export function sheetOps(set, sheet, o) {
+  if (o.density.page) return pageOps(set, sheet, o);
   const [W, H] = PAPERS[o.paper], { cols, rows } = o.density, per = cols * rows;
   const level = (set.level ??= levelFor(set.text(0), o.density.version));
   const first = sheet * per, last = Math.min(set.N, first + per);
@@ -62,9 +80,10 @@ export function sheetOps(set, sheet, o) {
   return ops;
 }
 
-export function guideOps(set, o) {
-  const [W, H] = PAPERS[o.paper], ops = [];
-  let y = TOP + 16;
+// The recovery guide: a list of pages
+export function guidePages(set, o) {
+  const [W] = PAPERS[o.paper], page = o.density.page && layout(o.density.page), pages = [[]], unit = page ? 'sheet' : 'code', Unit = page ? 'Sheet' : 'Code';
+  let ops = pages[0], y = TOP + 16;
   const say = (t, s = 9.5, b = 0, gap = 4) => {
     const max = Math.floor((W - 2 * LEFT) / (s * (b ? 0.56 : 0.5)));
     let line = '';
@@ -73,17 +92,18 @@ export function guideOps(set, o) {
     flush(); y += gap;
   };
   say('Recovery guide', 20, 1, 6);
-  say(`${cut(o.title, 70)}   |   Backup ${set.id}   |   ${set.sheets} sheet${set.sheets > 1 ? 's' : ''}, ${set.N} codes   |   ${o.date}`, 9, 0, 12);
+  say(`${cut(o.title, 70)}   |   Backup ${set.id}   |   ${set.sheets} sheet${set.sheets > 1 ? 's' : ''}${page ? '' : `, ${set.N} codes`}   |   ${o.date}`, 9, 0, 12);
   say('The easy way', 13, 1);
   say('1. Open the installed Hardcopy app on a phone, or hardcopy.html in a computer browser. Both work without the internet. Keep a copy on a USB stick stored with these sheets.');
-  say('2. Choose Scan. Use the camera, or add photos of the sheets. Any order works, and several codes can be in view at once.');
-  say(`3. The files appear as soon as enough codes are read${o.locked ? ' and you enter the password' : ''}. Any ${set.canLose} of the ${set.N} codes can be missing or damaged.`, 9.5, 0, 12);
+  say(`2. Choose Scan. Use the camera, or add photos of the sheets. Any order works${page ? '' : ', and several codes can be in view at once'}.`);
+  say(`3. The files appear as soon as enough ${unit}s are read${o.locked ? ' and you enter the password' : ''}. ${page ? `Up to a quarter of each sheet can be damaged${set.canLose ? `, and any ${set.canLose} of the ${set.N} sheets can be missing` : ''}` : `Any ${set.canLose} of the ${set.N} codes can be missing or damaged`}.`, 9.5, 0, 12);
   say('Without hardcopy.html', 13, 1);
-  say('Everything needed to write a new decoder is below. Every code is ordinary QR text that any QR reader can read. All integers are big-endian.', 9.5, 0, 8);
+  say(page ? 'Everything needed to write a new decoder is here and on the next page. All integers are big-endian.' : 'Everything needed to write a new decoder is below. Every code is ordinary QR text that any QR reader can read. All integers are big-endian.', 9.5, 0, 8);
   for (const t of [
-    `CODE TEXT. "${PREFIX}" followed by base45 (RFC 9285). Decoded bytes: [0] version = 1. [1-4] backup id. [5-6] code index i, from 0 (printed labels count from 1). [7-8] K, number of data codes. [9-10] N, number of codes in total. [11] G, number of groups. [12] sheet columns x 16 + rows. [13-16] L, container length. [17...] payload. Last 4 bytes: CRC-32 (as in zip) of all bytes before them.`,
-    'JOINING. Codes with i < K hold data. Put their payloads in order of i, join them, and keep the first L bytes. That is the container. If no data code is missing, skip the next step.',
-    'SPARES. Codes with i >= K are spares. Code i is in group i mod G, at position p = floor(i / G). Its payload is the sum, over every data code in the same group (position d), of payload(d) x 1/(p XOR d). Arithmetic is byte by byte in GF(256) with polynomial 0x11D, where addition is XOR. The last data payload is padded with zeros. Solve these linear equations for the missing data payloads.',
+    ...(page ? [`SQUARES. Each sheet is a grid of ${page.W} x ${page.H} black and white squares of ${page.mm} mm, in ${page.blocks} blocks. Scan it, straighten it, and note how dark each square is. Markers sit every 48 squares, the first centred on square (6, 6) from the top left: a solid 5 x 5 middle inside a white band 2 wide, then two rings of pattern that only help an app find its way. The program on the next page turns the squares into the bytes of the sheet.`] : []),
+    `${page ? 'SHEET BYTES.' : `CODE TEXT. "${PREFIX}" followed by base45 (RFC 9285). Decoded bytes:`} [0] version = 1. [1-4] backup id. [5-6] ${unit} index i, from 0 (printed ${page ? 'sheet numbers' : 'labels'} count from 1). [7-8] K, number of data ${unit}s. [9-10] N, number of ${unit}s in total. [11] G, number of groups. [12] ${page ? 'always 17' : 'sheet columns x 16 + rows'}. [13-16] L, container length. [17...] payload. Last 4 bytes: CRC-32 (as in zip) of all bytes before them.`,
+    `JOINING. ${Unit}s with i < K hold data. Put their payloads in order of i, join them, and keep the first L bytes. That is the container. If no data ${unit} is missing, skip the next step.`,
+    `SPARES. ${Unit}s with i >= K are spares. ${Unit} i is in group i mod G, at position p = floor(i / G). Its payload is the sum, over every data ${unit} in the same group (position d), of payload(d) x 1/(p XOR d). Arithmetic is byte by byte in GF(256) with polynomial 0x11D, where addition is XOR. The last data payload is padded with zeros. Solve these linear equations for the missing data payloads.`,
     'CONTAINER. [0] 1 = compressed with raw DEFLATE (RFC 1951), 0 = stored. [1-16] first 16 bytes of the SHA-256 of the uncompressed body. [17...] body.',
     'BODY. [0-3] length M of the manifest. Then M bytes of UTF-8 JSON: {"kind", "files": [{"path", "size", "mtime"}]}. Then the contents of each file, one after another, in that order.',
     ...(o.locked ? ['LOCKED. This backup has a password, so the joined container starts with 2 and wraps the one described above: [1] m, [2] t, [3] p, [4-19] salt, [20-31] nonce, [32...] AES-256-GCM ciphertext ending in its 16-byte tag. Bytes 0-31 are the additional data. The 32-byte key is Argon2id (version 0x13) of the password (UTF-8, NFKC form) and salt, with 2^m KiB of memory, t passes and p lanes. Decrypting gives the container.'] : []),
@@ -91,7 +111,13 @@ export function guideOps(set, o) {
   y += 8;
   say('Printing and storage', 13, 1);
   say('Print at 100% or "fit to page" in black on plain white paper; laser lasts longest. Keep sheets flat, dry and out of sunlight. After printing, scan them once to check. ' + (o.locked ? 'The contents are encrypted. Keep the password somewhere safe, apart from these sheets: without it nobody can recover them.' : 'The contents are not encrypted: anyone holding these sheets can read them.'));
-  return ops;
+  if (page) {
+    ops = []; pages.push(ops); y = TOP + 16;
+    say('Recovery guide: reading the squares', 16, 1, 6);
+    say(`This JavaScript is a complete decoder for one sheet, and runs in any web browser. Call readSheet(g, ${page.W}, ${page.H}, ${page.blocks}) with the darkness of every square. Use 0 for squares that are missing or unclear: it repairs them. The clean white margin around the grid is not part of it.`, 9.5, 0, 6);
+    for (const t of REFERENCE.split('\n')) { ops.push({ t, x: LEFT, y, s: 7.4, mono: 1 }); y += 10; }
+  }
+  return pages;
 }
 
 // ---------- PDF ----------
@@ -102,8 +128,8 @@ const width = (t, s, b) => {
   ruler.font = `${b ? 'bold ' : ''}100px Helvetica, Arial, sans-serif`;
   return (ruler.measureText(t).width * s) / 100;
 };
-const SCALE = 4; // extra pixels per module, so viewers that smooth images keep crisp edges
 function qrImage(q) {
+  const SCALE = 4; // extra pixels per module, so viewers that smooth images keep crisp edges
   const w = q.n * SCALE, stride = Math.ceil(w / 8), out = new Uint8Array(stride * w);
   for (let r = 0; r < q.n; r++) {
     const row = out.subarray(r * SCALE * stride, r * SCALE * stride + stride);
@@ -118,9 +144,10 @@ export class Pdf {
     [this.W, this.H] = PAPERS[paper];
     this.parts = []; this.pos = 0; this.offsets = []; this.pages = [];
     this.raw('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
-    this.next = 6; // 1 catalog, 2 page tree, 3-4 fonts, 5 info
+    this.next = 7; // 1 catalog, 2 page tree, 3-4 and 6 fonts, 5 info
     this.obj(3, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>');
     this.obj(4, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>');
+    this.obj(6, '<</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>');
     this.obj(5, `<</Title(${this.esc(title)})/Producer(Hardcopy)>>`);
   }
   esc(s) { return s.replace(/[\\()]/g, '\\$&').replace(/[\r\n]/g, ' '); }
@@ -146,12 +173,12 @@ export class Pdf {
       } else {
         const flip = o.up ? width(o.t, o.s, o.b) / 2 : 0;
         const shift = o.right ? width(o.t, o.s, o.b) : 0;
-        c += `BT /F${o.b ? 2 : 1} ${o.s} Tf ${o.up ? `0 1 -1 0 ${f(o.x)} ${f(this.H - o.y - flip)} Tm` : `${f(o.x - shift)} ${f(this.H - o.y)} Td`} (${this.esc(o.t)}) Tj ET\n`;
+        c += `BT /F${o.mono ? 3 : o.b ? 2 : 1} ${o.s} Tf ${o.up ? `0 1 -1 0 ${f(o.x)} ${f(this.H - o.y - flip)} Tm` : `${f(o.x - shift)} ${f(this.H - o.y)} Td`} (${this.esc(o.t)}) Tj ET\n`;
       }
     }
     const body = latin(c), cid = this.next++, pid = this.next++;
     this.obj(cid, `<</Length ${body.length}>>`, body);
-    this.obj(pid, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${this.W} ${this.H}]/Contents ${cid} 0 R/Resources<</Font<</F1 3 0 R/F2 4 0 R>>/XObject<<${images}>>>>>>`);
+    this.obj(pid, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${this.W} ${this.H}]/Contents ${cid} 0 R/Resources<</Font<</F1 3 0 R/F2 4 0 R/F3 6 0 R>>/XObject<<${images}>>>>>>`);
     this.pages.push(pid);
   }
   blob() {
@@ -171,7 +198,11 @@ export function drawPage(canvas, ops, paper, scale) {
   g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
   g.scale(scale, scale); g.fillStyle = '#000';
   for (const o of ops) {
-    if (o.q) {
+    if (o.q && o.q.n > 200) { // full page: too many squares to draw one by one
+      const { n, dark } = o.q, c = document.createElement('canvas'); c.width = c.height = n;
+      const cg = c.getContext('2d'), im = cg.createImageData(n, n); for (let i = 0; i < n * n; i++) if (dark(Math.floor(i / n), i % n)) im.data[i * 4 + 3] = 255;
+      cg.putImageData(im, 0, 0); g.imageSmoothingQuality = 'high'; g.drawImage(c, o.x, o.y, o.s, o.s);
+    } else if (o.q) {
       const m = o.s / o.q.n;
       g.beginPath();
       for (let r = 0; r < o.q.n; r++) for (let c = 0; c < o.q.n; c++) if (o.q.dark(r, c)) g.rect(o.x + c * m, o.y + r * m, m, m);

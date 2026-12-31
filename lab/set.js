@@ -1,8 +1,8 @@
 // The three test sheets. A and B hold exactly the same 9,400 bytes, which is what fits on the QR sheet.
 import * as C from '../src/core.js';
 import { DENSITIES, shardMax, sheetOps, PAPERS, Pdf } from '../src/sheets.js';
-import { layout, makePage, rng } from './page.js';
-export const TESTS = { A: { name: 'QR codes' }, B: { name: 'Full page, same data', layout: 'even', tag: 11 }, C: { name: 'Full page, 70% more data', layout: 'dense', tag: 22 } };
+import { layout, makePage, rng } from '../src/page.js';
+export const TESTS = { A: { name: 'QR codes' }, B: { name: 'Full page, same data', layout: 'balanced', tag: 11 }, C: { name: 'Full page, 70% more data', layout: 'dense', tag: 22 } };
 const bytes = (n) => { const r = rng(2026); return Uint8Array.from({ length: n }, () => r() * 256); };
 const SAME = 9400;
 export const pageData = (t) => bytes(t === 'B' ? SAME : layout(TESTS[t].layout).bytes);

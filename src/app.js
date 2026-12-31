@@ -1,8 +1,9 @@
 import { zipSync } from 'fflate';
 import * as C from './core.js';
-import { PAPERS, DENSITIES, shardMax, sheetOps, guideOps, drawPage, Pdf } from './sheets.js';
+import { PAPERS, DENSITIES, PAGES, shardMax, sheetOps, guidePages, drawPage, Pdf } from './sheets.js';
 import { LOCK_OVERHEAD } from './lock.js';
 import scanSource from 'worker:scan';
+import pageSource from 'worker:pages';
 import jobSource from 'worker:jobs';
 
 const $ = (id) => document.getElementById(id);
@@ -40,7 +41,7 @@ for (const t of tabs) {
 }
 
 // ---------- make: inputs ----------
-const MAX_TOTAL = 100e6, WARN_SHEETS = 50;
+const MAX_TOTAL = 100e6, WARN_SHEETS = 50, MAX_SHEETS = 2000;
 let files = []; // {path, data, mtime}
 const isImage = (p) => /\.(jpe?g|png|webp|bmp|avif|heic|heif)$/i.test(p);
 
@@ -157,18 +158,20 @@ async function estimate() {
       if (me !== run) return;
       packed = result;
     }
-    const locked = !!$('pass').value, container = packed, density = DENSITIES[$('density').value], paper = $('paper').value;
-    const p = C.plan(container.length + (locked ? LOCK_OVERHEAD : 0), { shardMax: shardMax(density), spare: +$('spare').value, perSheet: density.cols * density.rows });
+    const locked = !!$('pass').value, container = packed, qr = $('qr').checked, size = $('density').value, paper = $('paper').value, length = container.length + (locked ? LOCK_OVERHEAD : 0);
+    // A short note leaves room for bigger, more forgiving squares
+    const density = qr ? DENSITIES[size] : PAGES[size === 'balanced' && length <= shardMax(PAGES.easy) ? 'easy' : size];
+    const p = C.plan(length, { shardMax: shardMax(density), spare: +$('spare').value, perSheet: density.cols * density.rows, whole: !qr });
     // File names would show on locked sheets, so don't use them as the title
     const auto = locked ? 'Locked backup' : kind === 'text' ? 'Text note' : files.length === 1 && !text ? files[0].path.split('/').pop() : new Set(files.map((f) => f.path.split('/')[0])).size === 1 ? files[0].path.split('/')[0] : `${list.length} files`;
     $('title').placeholder = auto;
     const total = list.reduce((n, f) => n + f.data.length, 0);
-    $('est').textContent = `${count(p.sheets, 'sheet')}, ${count(p.N, 'code')}`;
+    $('est').textContent = qr ? `${count(p.sheets, 'sheet')}, ${count(p.N, 'code')}` : count(p.sheets, 'sheet');
     $('shrink-hint').textContent = !max && p.sheets > 10 ? 'Photos take many sheets. Shrinking them loses detail but saves a lot of paper.' : '';
-    if (p.N > C.MAX_CODES) throw new Error(`This would take ${count(p.sheets, 'sheet')}, more than one backup can hold. Remove some files or shrink the images.`);
-    $('est-more').textContent = `${fmt(total)}, stored as ${fmt(container.length)}. Any ${p.canLose === 1 ? 'one code' : `${p.canLose} codes`}${p.canLoseSheets ? ` or ${count(p.canLoseSheets, 'whole sheet')}` : ''} can be lost. The PDF adds a one-page recovery guide.`;
+    if (p.N > C.MAX_CODES || p.sheets > MAX_SHEETS) throw new Error(`This would take ${count(p.sheets, 'sheet')}, more than one backup can hold. Remove some files or shrink the images.`);
+    $('est-more').textContent = `${fmt(total)}, stored as ${fmt(container.length)}. ${qr ? `Any ${p.canLose === 1 ? 'one code' : `${p.canLose} codes`}${p.canLoseSheets ? ` or ${count(p.canLoseSheets, 'whole sheet')}` : ''} can be lost.` : p.canLose ? `Any ${p.canLose === 1 ? 'one sheet' : `${p.canLose} sheets`} can be lost, and up to a quarter of each of the others damaged.` : 'Up to a quarter of the sheet can be damaged. Print two if losing it would hurt.'} The PDF adds a ${qr ? 'one' : 'two'}-page recovery guide.`;
     if (p.sheets > WARN_SHEETS) {
-      $('warn').textContent = `That is ${count(p.sheets, 'sheet')} to print, store and scan. Consider removing files${files.some((f) => isImage(f.path)) && !max ? ', shrinking the images' : ''}${$('density').value === 'dense' ? '' : ' or choosing the small code size'}.`;
+      $('warn').textContent = `That is ${count(p.sheets, 'sheet')} to print, store and scan. Consider removing files${files.some((f) => isImage(f.path)) && !max ? ', shrinking the images' : ''}${$('density').value === 'dense' ? '' : ' or choosing the small size'}.`;
       $('warn').hidden = false;
     }
     $('go').textContent = p.sheets > WARN_SHEETS ? `Make ${count(p.sheets, 'sheet')} anyway` : 'Make PDF';
@@ -185,7 +188,16 @@ async function estimate() {
 }
 $('text').oninput = $('shrink').onchange = () => refresh();
 $('title').oninput = () => refresh(true);
-for (const id of ['density', 'spare', 'paper']) $(id).onchange = () => refresh(true);
+for (const id of ['density', 'spare', 'paper', 'qr']) $(id).onchange = () => refresh(true);
+
+// ---------- make: QR codes, for the nostalgic ----------
+$('qr').addEventListener('change', () => { $('density-label').textContent = $('qr').checked ? 'Code size' : 'Square size'; $('spare-label').textContent = $('qr').checked ? 'Spare codes' : 'Spare sheets'; });
+const legacy = document.querySelector('.legacy');
+function tip(open) { legacy.classList.toggle('open', open); legacy.classList.toggle('shut', !open); $('qr-why').setAttribute('aria-expanded', open); }
+$('qr-why').onclick = () => tip(!legacy.classList.contains('open'));
+legacy.onpointerleave = (e) => { if (e.pointerType === 'mouse') { tip(false); legacy.classList.remove('shut'); } };
+document.addEventListener('pointerdown', (e) => { if (!legacy.contains(e.target)) { tip(false); legacy.classList.remove('shut'); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') tip(false); });
 
 // ---------- make: password ----------
 function passwordChanged() {
@@ -224,7 +236,7 @@ $('go').onclick = async () => {
       if (me !== run) return;
       set = C.makeSet(sealed, p, o.density.cols, o.density.rows);
     }
-    pdf.page(guideOps(set, o));
+    for (const g of guidePages(set, o)) pdf.page(g);
     for (let s = 0; s < set.sheets; s++) {
       $('bar').value = s / set.sheets; await pause();
       if (me !== run) return;
@@ -239,21 +251,25 @@ $('go').onclick = async () => {
   finally { if (me === run) $('bar').hidden = true; }
 };
 
-// ---------- scan: decoder ----------
-let worker, seq = 0; const waiting = new Map();
-function decode(image, thorough) {
-  if (!worker) {
-    worker = new Worker(URL.createObjectURL(new Blob([scanSource], { type: 'text/javascript' })));
-    worker.onmessage = ({ data }) => { waiting.get(data.id)?.(data); waiting.delete(data.id); };
-    worker.onerror = () => { $('scan-err').textContent = 'The code reader could not start in this browser.'; };
-  }
-  return new Promise((r) => { waiting.set(++seq, r); worker.postMessage({ id: seq, image, thorough, have: current && { key: current.key, list: [...current.shards.keys()] } }, [image.data.buffer]); });
+// ---------- scan: decoders, one for QR codes and one for full pages ----------
+function decoder(source) {
+  let worker, seq = 0; const waiting = new Map();
+  return (message, image) => {
+    if (!worker) {
+      worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+      worker.onmessage = ({ data }) => { waiting.get(data.id)?.(data); waiting.delete(data.id); };
+      worker.onerror = () => { $('scan-err').textContent = 'The sheet reader could not start in this browser.'; };
+    }
+    return new Promise((r) => { waiting.set(++seq, r); worker.postMessage({ id: seq, image, ...message }, [image.data.buffer]); });
+  };
 }
+const askQr = decoder(scanSource), readPage = decoder(pageSource);
+const readQr = (image, thorough) => askQr({ thorough, have: current && { key: current.key, list: [...current.shards.keys()] } }, image);
 
 // ---------- scan: progress ----------
 const sets = new Map(); let current = null;
-function accept(text) { // -> 'new' | 'seen' | null
-  const h = C.parseCode(text);
+const isPages = (s) => s.cols * s.rows === 1;
+function accept(h) { // a parsed code or page -> 'new' | 'seen' | null
   if (!h) return null;
   if (!sets.has(h.key)) sets.set(h.key, Object.assign(new C.Collector(h), { key: h.key }));
   const s = sets.get(h.key), fresh = !s.output && s.add(h);
@@ -270,10 +286,10 @@ function drawSlices() {
     const grid = el('i');
     grid.style.gridTemplateColumns = `repeat(${s.cols},1fr)`;
     for (let i = p * per; i < (p + 1) * per; i++) {
-      const b = el('b', { className: i >= s.N ? 'none' : s.shards.has(i) ? 'got' : s.output ? 'made' : '', title: `Code ${i + 1}` });
+      const b = el('b', { className: i >= s.N ? 'none' : s.shards.has(i) ? 'got' : s.output ? 'made' : '', title: isPages(s) ? '' : `Code ${i + 1}` });
       b.dataset.i = i; grid.append(b);
     }
-    return el('div', { className: 'mini' }, grid, el('span', { textContent: `Sheet ${p + 1}` }));
+    return el('div', { className: `mini${isPages(s) ? ' whole' : ''}` }, grid, el('span', { textContent: `Sheet ${p + 1}` }));
   }));
   lastSheet = -1; updateProgress(); drawResult(); fitCamera();
 }
@@ -285,15 +301,15 @@ function updateProgress() {
     b.setAttribute('aria-pressed', x === s); return b;
   }));
   if (!s) return;
-  const have = s.have(), per = s.cols * s.rows, left = [];
-  $('count').textContent = s.output ? `Rebuilt from ${count(s.shards.size, 'code')}` : `${have} of ${s.K} codes`;
+  const have = s.have(), per = s.cols * s.rows, left = [], unit = isPages(s) ? 'sheet' : 'code';
+  $('count').textContent = s.output ? `Rebuilt from ${count(s.shards.size, unit)}` : `${have} of ${count(s.K, unit)}`;
   [...$('slices').children].forEach((m, p) => {
     const n = Math.min(per, s.N - p * per); let got = 0;
     for (let i = p * per; i < p * per + n; i++) got += s.shards.has(i);
     m.classList.toggle('full', got === n);
     if (got < n) left.push(p + 1);
   });
-  $('need').textContent = s.output ? '' : `Backup ${s.id}. ${s.K - have} more to go; any unscanned code on ${left.length === 1 ? 'sheet' : 'sheets'} ${left.slice(0, 8).join(', ')}${left.length > 8 ? '...' : ''} can help.`;
+  $('need').textContent = s.output ? '' : isPages(s) ? `Backup ${s.id}. Any ${s.K - have === 1 ? 'one' : s.K - have} of these will finish it: ${left.length === 1 ? 'sheet' : 'sheets'} ${left.slice(0, 8).join(', ')}${left.length > 8 ? '...' : ''}.` : `Backup ${s.id}. ${s.K - have} more to go; any unscanned code on ${left.length === 1 ? 'sheet' : 'sheets'} ${left.slice(0, 8).join(', ')}${left.length > 8 ? '...' : ''} can help.`;
 }
 // On short screens, put the camera at the top so the progress fits below it
 function fitCamera() {
@@ -321,7 +337,7 @@ function follow(hits) {
   const sheet = [...tally].sort((a, b) => b[1] - a[1])[0][0];
   if (fresh.length || sheet !== lastSheet) reveal(sheet);
   if (!fresh.length && $('seen').classList.contains('new') && !$('seen').hidden) return; // let the good news stay a moment
-  say(fresh.length ? `Sheet ${sheet + 1}: ${tally.get(sheet)} new` : `Sheet ${sheet + 1}: already scanned`, fresh.length > 0);
+  say(fresh.length ? `Sheet ${sheet + 1}: ${isPages(current) ? 'read' : `${tally.get(sheet)} new`}` : `Sheet ${sheet + 1}: already scanned`, fresh.length > 0);
 }
 function say(text, good) {
   $('seen').textContent = text;
@@ -339,7 +355,7 @@ async function open(s, password) {
     s.output = await runJob({ job: 'open', container: s.container, password }).done;
     if (!s.output.locked) s.container = null;
   } catch (e) {
-    s.output = password === undefined ? { error: `${e.message} Clear the scanned codes and scan the sheets again.` } : { locked: true, problem: e.message };
+    s.output = password === undefined ? { error: `${e.message} Clear the scanned sheets and scan the sheets again.` } : { locked: true, problem: e.message };
   }
   if (current !== s) { if (current) updateProgress(); return; }
   updateProgress(); drawResult();
@@ -459,27 +475,42 @@ async function loop(me) {
   const grab = el('canvas'), gg = grab.getContext('2d', { willReadFrequently: true });
   const flash = new Map(); // code text -> time it was first read
   let stuck = 0; // since when codes have been in view without any being readable
+  let kind = '', kindAt = 0, faint = 0; // look for both formats until one turns up, then stay with it for a few seconds
   while (me === session) {
     if (video.readyState < 2 || document.hidden) { await new Promise((r) => setTimeout(r, 100)); continue; }
     const w = video.videoWidth, h = video.videoHeight;
     if (grab.width !== w || grab.height !== h) { grab.width = over.width = w; grab.height = over.height = h; }
     gg.drawImage(video, 0, 0);
-    const { found, missed } = await decode(gg.getImageData(0, 0, w, h), false);
+    if (performance.now() - kindAt > 4000) kind = '';
+    const image = () => gg.getImageData(0, 0, w, h);
+    const [{ found, missed }, { page }] = await Promise.all([kind === 'page' ? { found: [], missed: 0 } : readQr(image(), false), kind === 'qr' ? {} : readPage({}, image())]);
     if (me !== session) return;
-    let fresh = false; const now = performance.now(), hits = [];
+    let fresh = false; const now = performance.now(), hits = [], codes = found.map((f) => ({ ...f, h: C.parseCode(f.text) }));
+    if (page) { kind = 'page'; kindAt = now; } else if (codes.some((c) => c.h)) { kind = 'qr'; kindAt = now; }
     g.clearRect(0, 0, w, h);
-    for (const { text, p } of found) {
-      const r = accept(text);
+    if (page) {
+      const h = page.bytes && C.parseBytes(page.bytes), r = h && accept(h);
+      if (me !== session) return;
+      if (r) hits.push({ key: h.key, index: h.index, fresh: r === 'new' });
+      if (r === 'new') { fresh = true; flash.set(h.index, now); }
+      g.fillStyle = page.bytes && !h ? '#a3210f' : '#f2ea3a';
+      for (const [x, y] of page.marks) { g.beginPath(); g.arc(x, y, now - (flash.get(h?.index) ?? -1e9) < 500 ? w / 60 : w / 120, 0, 7); g.fill(); }
+      $('scan-note').textContent = page.bytes && !h ? 'That sheet is not from a Hardcopy backup.' : '';
+      if (page.quality > 0.15) faint = 0; else faint ||= now;
+      if (!page.bytes) say(faint && now - faint > 1500 ? 'Hold still, or move closer' : `Reading: ${Math.round(page.have * 100)}%`, false);
+    }
+    for (const { text, p, h } of codes) {
+      const r = h && accept(h);
       if (me !== session) return; // that code finished the backup
       if (r === 'new') { fresh = true; flash.set(text, now); }
-      if (r) { const { key, index } = C.parseCode(text); hits.push({ key, index, fresh: r === 'new' }); }
+      if (r) hits.push({ key: h.key, index: h.index, fresh: r === 'new' });
       g.beginPath();
       p.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
       g.closePath();
       g.fillStyle = !r ? 'rgba(163,33,15,.5)' : now - (flash.get(text) ?? -1e9) < 500 ? 'rgba(242,234,58,.5)' : 'rgba(242,234,58,.18)';
       g.strokeStyle = r ? '#f2ea3a' : '#a3210f'; g.lineWidth = Math.max(3, w / 400); g.fill(); g.stroke();
     }
-    if (found.length && found.every((f) => !C.parseCode(f.text))) $('scan-note').textContent = 'That QR code is not from a Hardcopy sheet.';
+    if (codes.length && codes.every((c) => !c.h)) $('scan-note').textContent = 'That QR code is not from a Hardcopy sheet.';
     else if (found.length) $('scan-note').textContent = '';
     follow(hits);
     if (found.length || !missed) stuck = 0; else stuck ||= now;
@@ -501,27 +532,32 @@ $('torch').onclick = async () => {
 $('photos').onclick = () => $('in-photos').click();
 $('in-photos').onchange = (e) => { readPhotos([...e.target.files]); e.target.value = ''; };
 async function readPhotos(list) {
-  $('scan-err').textContent = ''; let fresh = 0, seen = 0; const empty = [];
+  $('scan-err').textContent = ''; let fresh = 0, seen = 0; const empty = [], partly = [];
   for (const [n, f] of list.entries()) {
     $('scan-note').textContent = `Reading photo ${n + 1} of ${list.length}...`;
     try {
-      const bmp = await createImageBitmap(f), hits = new Set();
-      for (const max of [4200, 2400]) { // a second size catches codes the first pass misses
-        const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
-        if (max < 4200 && k === 1) break;
-        const c = el('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) }), g = c.getContext('2d');
-        g.drawImage(bmp, 0, 0, c.width, c.height);
-        for (const r of (await decode(g.getImageData(0, 0, c.width, c.height), true)).found) hits.add(r.text);
+      const bmp = await createImageBitmap(f), long = Math.max(bmp.width, bmp.height), hits = new Map(); let part = 0, sheet = false;
+      const at = (max) => { const k = Math.min(1, max / long), c = el('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) }), g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, c.width, c.height); return g.getImageData(0, 0, c.width, c.height); };
+      for (const max of [2400, 3400, 1700]) { // full page: other sizes help when the first is not enough
+        if (max !== 2400 && max >= long) continue;
+        const { page } = await readPage({ fresh: true, retry: sheet }, at(max));
+        if (page) { sheet = true; part = Math.max(part, page.have); }
+        if (page?.bytes) { const h = C.parseBytes(page.bytes); if (h) hits.set(`${h.key}/${h.index}`, h); part = 0; break; }
       }
+      if (!sheet) for (const max of [4200, 2400]) { // QR: a second size catches codes the first pass misses
+        if (max < 4200 && max >= long) break;
+        for (const r of (await readQr(at(max), true)).found) { const h = C.parseCode(r.text); if (h) hits.set(`${h.key}/${h.index}`, h); }
+      }
+      if (part) { partly.push(`${f.name} (${Math.round(part * 100)}%)`); continue; }
       let any = false;
       let last;
-      for (const t of hits) { const r = accept(t); if (r) any = true; if (r === 'new') { fresh++; last = C.parseCode(t); } else if (r) seen++; }
+      for (const h of hits.values()) { any = true; if (accept(h) === 'new') { fresh++; last = h; } else seen++; }
       if (last && !current.output) reveal(Math.floor(last.index / (last.cols * last.rows)));
       if (!any) empty.push(f.name);
     } catch { empty.push(f.name); }
   }
-  $('scan-note').textContent = `${count(fresh, 'new code')} found${seen ? `, ${seen} already scanned` : ''}.`;
-  if (empty.length) $('scan-err').textContent = `No Hardcopy codes found in ${empty.join(', ')}. Try a closer, sharper photo.`;
+  $('scan-note').textContent = !fresh && !seen ? '' : `${count(fresh, current && isPages(current) ? 'new sheet' : 'new code')} found${seen ? `, ${seen} already scanned` : ''}.`;
+  $('scan-err').textContent = [partly.length ? `Only partly read: ${partly.join(', ')}. Add another photo of the same sheet to fill in the rest.` : '', empty.length ? `No Hardcopy sheet found in ${empty.join(', ')}. Try a closer, sharper photo.` : ''].filter(Boolean).join(' ');
 }
 
 // ---------- install (hosted version only) ----------

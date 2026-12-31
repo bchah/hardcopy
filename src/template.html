@@ -13,7 +13,7 @@
 <header class="top">
   <div>
     <h1><!--LOGO-->Hardcopy</h1>
-    <p class="tagline">Save and reconstruct text and files using printable sheets of QR codes.</p>
+    <p class="tagline">Save and reconstruct text and files using printable sheets.</p>
   </div>
   <nav role="tablist" aria-label="Mode">
     <button role="tab" id="tab-make" aria-controls="make" aria-selected="true">Make sheets</button>
@@ -48,7 +48,7 @@
         <p class="hint" id="shrink-hint"></p>
       </div>
       <div class="field">
-        <label for="density">Code size</label>
+        <label for="density" id="density-label">Square size</label>
         <select id="density">
           <option value="easy">Large, for weak cameras</option>
           <option value="balanced" selected>Balanced</option>
@@ -56,7 +56,7 @@
         </select>
       </div>
       <div class="field">
-        <label for="spare">Spare codes</label>
+        <label for="spare" id="spare-label">Spare sheets</label>
         <select id="spare">
           <option value="0.1">10% extra</option>
           <option value="0.2" selected>20% extra</option>
@@ -66,6 +66,11 @@
       <div class="field">
         <label for="paper">Paper</label>
         <select id="paper"><option value="letter">Letter</option><option value="a4">A4</option></select>
+      </div>
+      <div class="legacy">
+        <label><input type="checkbox" id="qr" aria-describedby="qr-tip"> Use QR codes <span class="tag">Legacy</span></label>
+        <button type="button" id="qr-why" aria-label="About QR codes" aria-expanded="false" aria-controls="qr-tip">?</button>
+        <p class="tip" id="qr-tip" role="tooltip">Still living in 1994? That is when QR codes came out, along with Friends and the first PlayStation. Full-page sheets cope better with angles, blur and coffee stains. But if your pager is still going strong, tick away. (Fine, one perk: any QR app can read them.)</p>
       </div>
       <div class="field wide">
         <label for="title">Title printed on each sheet</label>
@@ -100,7 +105,7 @@
     <video id="video" playsinline muted></video><canvas id="overlay" aria-hidden="true"></canvas>
     <p class="seen" id="seen" aria-hidden="true" hidden></p>
     <div class="cam-idle" id="idle">
-      <p>Point the camera at a sheet and move slowly across it. Any order works.</p>
+      <p>Fit a whole sheet in view and hold steady. Any order works, and so do old QR sheets.</p>
       <div class="row"><button type="button" id="start" class="primary">Start camera</button><button type="button" id="photos">Add photos of sheets</button></div>
     </div>
     <div class="cam-tools" id="tools" hidden>
@@ -119,7 +124,7 @@
     <p class="big"><span id="count"></span></p>
     <p class="hint" id="need"></p>
     <div id="slices" class="slices"></div>
-    <button type="button" id="reset" class="quiet">Clear scanned codes</button>
+    <button type="button" id="reset" class="quiet">Clear scanned sheets</button>
   </div>
   <div id="result" tabindex="-1" hidden></div>
 </section>

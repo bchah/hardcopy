@@ -1,6 +1,6 @@
 {
   "name": "Hardcopy", "short_name": "Hardcopy",
-  "description": "Store files on paper as QR codes, and scan them back.",
+  "description": "Store files on paper, and scan them back.",
   "id": "./", "start_url": "./", "scope": "./", "display": "standalone",
   "background_color": "#d3ddec", "theme_color": "#d3ddec",
   "icons": [
