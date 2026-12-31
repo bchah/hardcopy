@@ -28,14 +28,17 @@ table{border-collapse:collapse;width:100%;margin:8px 0 12px;font-variant-numeric
 <p class="soft">Print at actual size, on the printer you normally use.</p>
 <div class="row"><select id="paper" aria-label="Paper size"><option value="letter">Letter</option><option value="a4">A4</option></select><button id="print" class="primary">Save test sheets</button></div>
 <h2>2. Scan each sheet</h2>
-<p class="soft">Hold the phone the same way each time, including at an angle. The clock starts when the sheet is first seen. Repeat as often as you like.</p>
+<p class="soft">Hold the phone the same way each time, including at an angle. The clock starts when the sheet is first seen. Repeat as often as you like. If a sheet will not scan, press Stop: the report is kept either way.</p>
 <div class="tests"><button data-test="A">Sheet A: QR codes</button><button data-test="B">Sheet B: full page, same data</button><button data-test="C">Sheet C: full page, 70% more data</button></div>
+<p class="soft">No luck with the camera? Take a photo of each sheet and add the photos here. They are read on this device.</p>
+<div class="row"><button id="photos">Read photos</button><input id="in-photos" type="file" accept="image/*" multiple hidden></div>
+<p id="photo-note" role="status"></p>
 <p id="err" role="alert"></p>
 <section id="cam" hidden>
 <h2 id="what"></h2>
 <div class="view"><video id="video" playsinline muted></video><canvas id="over"></canvas></div>
 <p id="state" role="status"></p><progress id="bar" max="1" value="0" aria-label="Progress"></progress>
-<p><button id="stop">Stop</button></p>
+<p><button id="stop">Stop and keep the result</button></p>
 </section>
 <section id="results" hidden>
 <h2>3. Results</h2>
