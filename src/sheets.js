@@ -15,7 +15,7 @@ export const DENSITIES = {
   dense: { cols: 4, rows: 5, version: 21, chars: 1352 },
 };
 // Full-page sheets: one shard fills the page
-export const PAGES = Object.fromEntries(['easy', 'balanced', 'dense'].map((name) => [name, { cols: 1, rows: 1, page: name }]));
+export const PAGES = Object.fromEntries(['easy', 'balanced', 'dense', 'tiny'].map((name) => [name, { cols: 1, rows: 1, page: name }]));
 export const shardMax = (d) => (d.page ? layout(d.page).bytes : bytesForChars(d.chars - PREFIX.length)) - OVERHEAD;
 
 // When codes are not full, use the space for stronger error correction

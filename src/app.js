@@ -171,7 +171,7 @@ async function estimate() {
     if (p.N > C.MAX_CODES || p.sheets > MAX_SHEETS) throw new Error(`This would take ${count(p.sheets, 'sheet')}, more than one backup can hold. Remove some files or shrink the images.`);
     $('est-more').textContent = `${fmt(total)}, stored as ${fmt(container.length)}. ${qr ? `Any ${p.canLose === 1 ? 'one code' : `${p.canLose} codes`}${p.canLoseSheets ? ` or ${count(p.canLoseSheets, 'whole sheet')}` : ''} can be lost.` : p.canLose ? `Any ${p.canLose === 1 ? 'one sheet' : `${p.canLose} sheets`} can be lost, and up to a quarter of each of the others damaged.` : 'Up to a quarter of the sheet can be damaged. Print two if losing it would hurt.'} The PDF adds a ${qr ? 'one' : 'two'}-page recovery guide.`;
     if (p.sheets > WARN_SHEETS) {
-      $('warn').textContent = `That is ${count(p.sheets, 'sheet')} to print, store and scan. Consider removing files${files.some((f) => isImage(f.path)) && !max ? ', shrinking the images' : ''}${$('density').value === 'dense' ? '' : ' or choosing the small size'}.`;
+      $('warn').textContent = `That is ${count(p.sheets, 'sheet')} to print, store and scan. Consider removing files${files.some((f) => isImage(f.path)) && !max ? ', shrinking the images' : ''}${$('density').value === (qr ? 'dense' : 'tiny') ? '' : ` or choosing the ${qr ? 'small' : 'tiny'} size`}.`;
       $('warn').hidden = false;
     }
     $('go').textContent = p.sheets > WARN_SHEETS ? `Make ${count(p.sheets, 'sheet')} anyway` : 'Make PDF';
@@ -191,7 +191,10 @@ $('title').oninput = () => refresh(true);
 for (const id of ['density', 'spare', 'paper', 'qr']) $(id).onchange = () => refresh(true);
 
 // ---------- make: QR codes, for the nostalgic ----------
-$('qr').addEventListener('change', () => { $('density-label').textContent = $('qr').checked ? 'Code size' : 'Square size'; $('spare-label').textContent = $('qr').checked ? 'Spare codes' : 'Spare sheets'; });
+$('qr').addEventListener('change', () => {
+  const tiny = $('density').querySelector('[value=tiny]'); tiny.hidden = tiny.disabled = $('qr').checked; // QR codes stop at small
+  if ($('qr').checked && $('density').value === 'tiny') $('density').value = 'dense';
+  $('density-label').textContent = $('qr').checked ? 'Code size' : 'Square size'; $('spare-label').textContent = $('qr').checked ? 'Spare codes' : 'Spare sheets'; });
 const legacy = document.querySelector('.legacy');
 function tip(open) { legacy.classList.toggle('open', open); legacy.classList.toggle('shut', !open); $('qr-why').setAttribute('aria-expanded', open); }
 $('qr-why').onclick = () => tip(!legacy.classList.contains('open'));

@@ -33,8 +33,8 @@ function read(im, retry) {
   const prior = retry && p.one; if (prior) for (let i = 0; i < one.length; i++) { p.dark[i] -= prior[i]; one[i] = (one[i] + prior[i]) / 2; }
   for (let i = 0; i < one.length; i++) p.dark[i] += one[i];
   p.one = one;
-  const have = evidence(l, p.dark), bytes = have > 0.97 ? readPage(l, p.dark) : null;
-  if (!bytes) return { ...info, have: Math.min(0.99, have / 1.15) };
+  const have = evidence(l, p.dark), bytes = have > 0.5 ? readPage(l, p.dark) : null; // the estimate is cautious: clean pictures can be rebuilt from 0.55 up
+  if (!bytes) return { ...info, have: Math.min(0.99, have) };
   const grid = makePage(l, bytes, tag), bits = new Uint8Array((grid.length >> 3) + 1); grid.forEach((v, i) => { bits[i >> 3] |= v << (i & 7); });
   open.delete(key); done.set(key, [...(done.get(key) ?? []), { bits, bytes }]);
   return { ...info, have: 1, bytes };

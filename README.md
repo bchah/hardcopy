@@ -11,7 +11,7 @@ After printing, scan your sheets once to check them before you rely on them.
 - **Phone:** open the hosted site, then add it to your home screen. Open it once from there while online. After that it works offline.
 - **Computer:** download [hardcopy.html](hardcopy.html) and open it in a browser. Keep a copy on a USB stick with your sheets.
 
-Each sheet holds about 9 KB, or 16 KB at the small size. Sheets can be scanned in any order, and spare sheets cover lost ones.
+Each sheet holds about 9 KB, 16 KB at the small size, or 24 KB at the tiny size, which needs a sharp camera and a good printer. Sheets can be scanned in any order, and spare sheets cover lost ones.
 
 **QR codes:** tick "Use QR codes" to make sheets the 1994 way. Any QR app can read those, but they cope less well with angles, blur and damage. Sheets made with either method, including older ones, scan the same way.
 

@@ -7,7 +7,8 @@ import { rng, makeCode, encode, decode } from './ldpc.js';
 
 export const T = 48, MARK = 13; // squares between markers, and the width of a marker with its patterns
 // Everything here is printed on people's sheets: changing any number makes existing sheets unreadable
-export const LAYOUTS = { easy: { cols: 5, rows: 7, mm: 0.7, blocks: 3, seed: 505 }, balanced: { cols: 7, rows: 9, mm: 0.54, blocks: 5, seed: 101 }, dense: { cols: 9, rows: 12, mm: 0.423, blocks: 9, seed: 404 } };
+export const LAYOUTS = { easy: { cols: 5, rows: 7, mm: 0.7, blocks: 3, seed: 505 }, balanced: { cols: 7, rows: 9, mm: 0.54, blocks: 5, seed: 101 }, dense: { cols: 9, rows: 12, mm: 0.423, blocks: 9, seed: 404 },
+  tiny: { cols: 11, rows: 15, mm: 0.34, blocks: 14, seed: 606 } };
 const RATE = 0.533; // share of the squares carrying data; the rest repairs damage
 const ring = (d) => { const o = []; for (let y = -d; y <= d; y++) for (let x = -d; x <= d; x++) if (Math.max(Math.abs(x), Math.abs(y)) === d) o.push([x, y]); return o; };
 export const TAG_RING = ring(6), PLACE_RING = ring(5);

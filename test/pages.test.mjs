@@ -5,7 +5,7 @@ import { reader, candidates } from '../src/read.js';
 import { REFERENCE } from '../src/reference.js';
 import * as C from '../src/core.js';
 
-for (const name of ['easy', 'balanced', 'dense']) test(`full-page format (${name}) survives a missing third, and says when it cannot be read`, () => {
+for (const name of ['easy', 'balanced', 'dense', 'tiny']) test(`full-page format (${name}) survives a missing third, and says when it cannot be read`, () => {
   const l = layout(name), r = rng(1), data = Uint8Array.from({ length: l.bytes - 5 }, () => r() * 256), grid = makePage(l, data, 9);
   const see = (missing) => Float32Array.from(grid, (v, i) => (Math.floor(i / l.W) < l.H * missing ? 0 : v ? 6 : -6)); // top part torn off
   assert.deepEqual(readPage(l, see(0.33)), data);
@@ -43,11 +43,11 @@ test('a backup on full pages comes back with a sheet missing', () => {
   assert.equal(C.plan(100, { shardMax: 5000, spare: 0.5, perSheet: 1, whole: true }).N, 1);
 });
 test('a sheet is recognised as its own size and no other', () => {
-  for (const name of ['easy', 'balanced', 'dense']) {
+  for (const name of ['easy', 'balanced', 'dense', 'tiny']) {
     const l = layout(name), grid = makePage(l, Uint8Array.from({ length: 900 }, rngByte(4)), 77), m = 3, W = l.W * m + 60, H = l.H * m + 60, data = new Uint8Array(W * H).fill(210);
     for (let y = 0; y < l.H * m; y++) for (let x = 0; x < l.W * m; x++) if (grid[Math.floor(y / m) * l.W + Math.floor(x / m)]) data[(y + 30) * W + x + 30] = 40;
     const im = { width: W, height: H, data }, cand = candidates(im);
-    for (const other of ['easy', 'balanced', 'dense']) { const pos = reader(other).follow(im, null, cand), fit = pos ? reader(other).fit(im, pos) : 0; assert.ok(other === name ? fit > 0.5 : fit < 0.3, `${name} as ${other}: ${fit}`); }
+    for (const other of ['easy', 'balanced', 'dense', 'tiny']) { const pos = reader(other).follow(im, null, cand), fit = pos ? reader(other).fit(im, pos) : 0; assert.ok(other === name ? fit > 0.5 : fit < 0.3, `${name} as ${other}: ${fit}`); }
   }
 });
 const rngByte = (s) => { const r = rng(s); return () => r() * 256; };
