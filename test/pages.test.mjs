@@ -42,6 +42,8 @@ test('a backup on full pages comes back with a sheet missing', () => {
   assert.ok(got.complete); assert.deepEqual(C.unpack(got.join()).files[0].data, files[0].data);
   const sheets = (n, spare) => C.plan(n * 5000, { shardMax: 5000, spare, perSheet: 1, whole: true }).N;
   assert.deepEqual([1, 2, 5, 6, 10].map((n) => [sheets(n, 0), sheets(n, 0.2), sheets(n, 0.5)]), [[1, 1, 2], [2, 3, 3], [5, 6, 8], [6, 8, 9], [10, 12, 15]]);
+  const parts = (n, spare) => { const q = C.plan(n * 5000, { shardMax: 5000, spare, perSheet: 4, whole: true }); return [q.N, q.sheets, q.canLoseSheets]; };
+  assert.deepEqual([1, 4, 5, 20].map((n) => [0, 0.2, 0.5].map((s) => parts(n, s))), [[[1, 1, 0], [4, 1, 0], [8, 2, 1]], [[4, 1, 0], [4, 1, 0], [8, 2, 1]], [[5, 2, 0], [12, 3, 1], [12, 3, 1]], [[20, 5, 0], [24, 6, 1], [32, 8, 3]]]);
   const bare = C.plan(5000, { shardMax: 900, spare: 0, perSheet: 12 }); assert.deepEqual([bare.K, bare.N, bare.canLose, bare.canLoseSheets], [6, 6, 0, 0]); // QR
 });
 test('a sheet is recognised as its own size and no other', () => {

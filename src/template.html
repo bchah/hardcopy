@@ -48,12 +48,14 @@
         <p class="hint" id="shrink-hint"></p>
       </div>
       <div class="field">
-        <label for="density" id="density-label">Square size</label>
+        <label for="density">Compression level</label>
         <select id="density">
-          <option value="easy">Large, for weak cameras</option>
-          <option value="balanced" selected>Balanced</option>
-          <option value="dense">Small, for fewer sheets</option>
-          <option value="tiny">Tiny, for sharp cameras and printers</option>
+          <option value="easy">1 (easiest to scan)</option>
+          <option value="balanced" selected>2 (default)</option>
+          <option value="dense">3</option>
+          <option value="tiny">4</option>
+          <option value="two">5</option>
+          <option value="four">6 (fewest sheets)</option>
         </select>
       </div>
       <div class="field">
@@ -106,7 +108,7 @@
     <video id="video" playsinline muted></video><canvas id="overlay" aria-hidden="true"></canvas>
     <p class="seen" id="seen" aria-hidden="true" hidden></p>
     <div class="cam-idle" id="idle">
-      <p>Fit a whole sheet in view and hold steady. Any order works, and so do old QR sheets.</p>
+      <p>Fit a whole sheet in view and hold steady. For levels 5 and 6, fill the view with one half or quarter at a time. Any order works, and so do old QR sheets.</p>
       <div class="row"><button type="button" id="start" class="primary">Start camera</button><button type="button" id="photos">Add photos of sheets</button></div>
     </div>
     <div class="cam-tools" id="tools" hidden>

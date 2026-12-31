@@ -56,13 +56,16 @@ export function candidates(im) {
       all.push({ x: c + (i + sub(f[o - 1], f[o + 1])) * st, y: c + (j + sub(f[o - cols], f[o + cols])) * st, s: v, m });
     }
   }
+  const group = (skip) => { // skip: leave out markers of parts already read
   const groups = []; // four neighbouring sizes each, enough for a steeply tilted page
   for (let k = 0; k === 0 || k + 2 < sizes.length; k += 2) {
-    const all = sizes.slice(k, k + 4).flat().sort((p, q) => q.s - p.s), out = [];
+    const all = sizes.slice(k, k + 4).flat().filter((p) => !skip?.(p)).sort((p, q) => q.s - p.s), out = [];
     for (const p of all) { if (out.every((o) => Math.hypot(o.x - p.x, o.y - p.y) > 5 * Math.max(o.m, p.m))) out.push(p); if (out.length >= 160) break; }
     if (out.length >= 5) groups.push(out);
   }
-  return groups;
+  return Object.assign(groups, { without: group });
+  };
+  return group();
 }
 
 const cache = new Map();

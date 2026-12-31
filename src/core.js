@@ -137,12 +137,16 @@ export const safePath = (p) => String(p).split(/[\\/]+/).filter((s) => s && s !=
 // Code i belongs to group i % G at position floor(i / G). Codes below K carry data, the rest are spares.
 const groupData = (K, G, g) => Math.ceil((K - g) / G);
 
-export function plan(length, { shardMax, spare, perSheet, whole }) { // whole: each sheet is one shard
+// How a sheet is divided is printed in its header. QR sheets have 12 or more codes; full pages are one grid, or 2 or 4 parts.
+export const isPages = (s) => s.cols * s.rows < 12;
+
+export function plan(length, { shardMax, spare, perSheet, whole }) { // whole: full pages, with spares counted in sheets
   const K = Math.max(1, Math.ceil(length / shardMax));
   let N = spare ? K + Math.max(K === 1 ? 1 : 2, Math.ceil(K * spare)) : K;
   // Spares are free until the sheet is full, but don't bury a tiny note in copies.
   // A full-page sheet repairs its own damage, so a single one only gets a spare at 1:2 or more.
-  if (whole) N = K === 1 && spare < 0.5 ? 1 : K + Math.ceil(K * spare); else if (spare) N = Math.min(Math.ceil(N / perSheet) * perSheet, Math.max(N, K + Math.max(2, K)));
+  const full = Math.ceil(K / perSheet); // sheets of data
+  if (whole) N = spare ? perSheet * (full + (full === 1 && spare < 0.5 ? 0 : Math.ceil(full * spare))) : K; else if (spare) N = Math.min(Math.ceil(N / perSheet) * perSheet, Math.max(N, K + Math.max(2, K)));
   const G = Math.ceil(N / 255);
   let minSpare = Infinity;
   for (let g = 0; g < G; g++) minSpare = Math.min(minSpare, Math.ceil((N - g) / G) - groupData(K, G, g));

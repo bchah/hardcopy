@@ -95,4 +95,5 @@ progress{width:100%;accent-color:var(--ink)}
 .tip{position:absolute;left:0;bottom:calc(100% + 6px);z-index:5;width:min(400px,calc(100vw - 32px));margin:0;padding:12px 16px;border-radius:6px;background:var(--ink);color:var(--on);font-size:15px;visibility:hidden;opacity:0;transition:opacity .12s}
 .legacy:hover:not(.shut) .tip,.legacy:focus-within:has(:focus-visible):not(.shut) .tip,.legacy.open .tip{visibility:visible;opacity:1}
 @media (hover:none){.legacy:hover:not(.open) .tip{visibility:hidden;opacity:0}}
-.mini.whole i{display:block}.mini.whole b{display:block;aspect-ratio:.78}
+.mini.whole b{display:block;aspect-ratio:.78}
+.mini.whole.sideways b{aspect-ratio:1.36}
