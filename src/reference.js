@@ -46,13 +46,19 @@ function readSheet(g, W, H, blocks) {
       out.push(byte); } }
   return out.slice(2, 2 + out[0] * 256 + out[1]);
 }`;
-// The same for a page hidden in a photo: squares come in pairs, markers are one square wider, and there is more repair data
-const swaps = [
+// The same for a page hidden in a photo: squares come in pairs, markers are one square wider, there is more repair data,
+// and every bit may be there several times
+export const photoReference = (copies) => [
   ['  // 1. Which', `  const second = (x, y) => (x >> 1) + (y >> 1) & 1 ? y & 1 : x & 1;      // squares come in pairs: 2nd of its pair?
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!second(x, y))
     g[y * W + x] -= g[(x >> 1) + (y >> 1) & 1 ? (y + 1) * W + x : y * W + x + 1];
   // 1. Which`],
   ['if (x % 48 > 12 || y % 48 > 12)', 'if ((x % 48 > 13 || y % 48 > 13) && !second(x, y))'],
   ['0.533', '0.4'],
-];
-export const PHOTO_REFERENCE = swaps.reduce((s, [a, b]) => s.replace(a, () => b), REFERENCE);
+  ...(copies > 1 ? [
+    ['spots.length / blocks / 8', `spots.length / blocks / ${copies} / 8`],
+    ['i < n * blocks; i++', `i < n * blocks * ${copies}; i++`],
+    ['const q = []; let bad = 1;                                  // q', `const q = Array(n).fill(0); let bad = 1;   // every bit is there ${copies} times. q`],
+    ['i < n; i++, j += blocks) q.push(flip[j] ? g[spots[j]] : -g[spots[j]]);', `i < n * ${copies}; i++, j += blocks) q[i % n] += flip[j] ? g[spots[j]] : -g[spots[j]];`],
+  ] : []),
+].reduce((s, [a, b]) => { if (!s.includes(a)) throw new Error(a); return s.replace(a, () => b); }, REFERENCE);

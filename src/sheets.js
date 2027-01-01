@@ -4,7 +4,7 @@ import { zlibSync } from 'fflate';
 import { bytesForChars, OVERHEAD, PREFIX } from './core.js';
 import { layout, makePage, DOT } from './page.js';
 import { hide, halftone, lay, shapeFor, FINE } from './photo.js';
-import { REFERENCE, PHOTO_REFERENCE } from './reference.js';
+import { REFERENCE, photoReference } from './reference.js';
 
 const MM = 72 / 25.4;
 export const PAPERS = { letter: [612, 792], a4: [595.28, 841.89] };
@@ -76,7 +76,7 @@ function pageOps(set, i, o) {
   ];
 }
 function photoOps(set, i, o) {
-  const [W, H] = sizeOf(o), { page, turned } = o.density, l = layout(page), dot = 72 / 600, px = l.px * dot, w = (turned ? l.H : l.W) * px, h = (turned ? l.W : l.H) * px, x = Math.round((W - w) / 2 / dot) * dot, y = Math.round((H - h) / 2 / dot) * dot - 60 * dot, d = DOT * px;
+  const [W, H] = sizeOf(o), { page, turned } = o.density, l = layout(page), dot = 72 / 600, px = l.px * dot, w = (turned ? l.H : l.W) * px, h = (turned ? l.W : l.H) * px, x = Math.round((W - w) / 4 / dot) * 2 * dot, y = Math.round((H - h) / 4 / dot) * 2 * dot - 60 * dot, d = DOT * px;
   const grid = makePage(l, set.bytes(i), (i + parseInt(set.id.slice(0, 2), 16)) & 255), grey = hide(l, grid, o.photo);
   return [
     { photo: { bits: () => halftone(l, grey, turned), w: turned ? l.H * FINE : l.W * FINE, grey: turned ? lay(grey, l.W * FINE) : grey }, x, y, w, h },
@@ -128,7 +128,7 @@ export function guidePages(set, o) {
   say('Without hardcopy.html', 13, 1);
   say(page ? 'Everything needed to write a new decoder is here and on the next page. All integers are big-endian.' : 'Everything needed to write a new decoder is below. Every code is ordinary QR text that any QR reader can read. All integers are big-endian.', 9.5, 0, 8);
   for (const t of [
-    ...(page?.photo ? [`SQUARES. Each sheet is a black and white photo with a grid of ${page.W} x ${page.H} squares of ${o.density.mm.toFixed(3)} mm hidden in it, in ${page.blocks} blocks.${o.density.turned ? ' It is printed sideways: turn it a quarter turn clockwise first.' : ''} The grid fills the photo exactly; the centres of the four dots lie 5 squares out from its corners, both ways. Scan it, straighten it, and note how dark each square is on average. Squares come in pairs, one darker than the other, and which of the two it is holds the data. The photo itself and its light and shade cancel out. The program on the next page turns the squares into the bytes of the sheet.`] : page ? [`SQUARES. ${parts ? `Each sheet has up to ${per} separate grids, called parts, numbered ${per === 2 ? 'from the top. They are printed sideways: turn them a quarter turn anticlockwise first' : 'from the top left, row by row'}. Each part` : 'Each sheet'} is a grid of ${page.W} x ${page.H} black and white squares of ${o.density.mm} mm, in ${page.blocks} blocks. Scan it, straighten it, and note how dark each square is. Markers sit every 48 squares, the first centred on square (6, 6) from the top left: a solid 5 x 5 middle inside a white band 2 wide, then two rings of pattern that only help an app find its way. The program on the next page turns the squares into the bytes of the ${unit}.`] : []),
+    ...(page?.photo ? [`SQUARES. Each sheet is a black and white photo with a grid of ${page.W} x ${page.H} squares of ${o.density.mm.toFixed(3)} mm hidden in it, in ${page.blocks} blocks.${o.density.turned ? ' It is printed sideways: turn it a quarter turn clockwise first.' : ''} The grid fills the photo exactly; the centres of the four dots lie 5 squares out from its corners, both ways. Scan it, straighten it, and note how dark each square is on average. Squares come in pairs, one darker than the other, and which of the two it is holds the data.${page.copies > 1 ? ` Every bit is printed in ${page.copies} places.` : ''} The photo itself and its light and shade cancel out. The program on the next page turns the squares into the bytes of the sheet.`] : page ? [`SQUARES. ${parts ? `Each sheet has up to ${per} separate grids, called parts, numbered ${per === 2 ? 'from the top. They are printed sideways: turn them a quarter turn anticlockwise first' : 'from the top left, row by row'}. Each part` : 'Each sheet'} is a grid of ${page.W} x ${page.H} black and white squares of ${o.density.mm} mm, in ${page.blocks} blocks. Scan it, straighten it, and note how dark each square is. Markers sit every 48 squares, the first centred on square (6, 6) from the top left: a solid 5 x 5 middle inside a white band 2 wide, then two rings of pattern that only help an app find its way. The program on the next page turns the squares into the bytes of the ${unit}.`] : []),
     `${page ? `${unit.toUpperCase()} BYTES.` : `CODE TEXT. "${PREFIX}" followed by base45 (RFC 9285). Decoded bytes:`} [0] version = 1. [1-4] backup id. [5-6] ${unit} index i, from 0 (${parts ? `sheet 1 has parts 0 to ${per - 1}` : `printed ${page ? 'sheet numbers' : 'labels'} count from 1`}). [7-8] K, number of data ${unit}s. [9-10] N, number of ${unit}s in total. [11] G, number of groups. [12] ${page && !parts ? 'always 17' : 'sheet columns x 16 + rows'}. [13-16] L, container length. [17...] payload. Last 4 bytes: CRC-32 (as in zip) of all bytes before them.`,
     `JOINING. ${Unit}s with i < K hold data. Put their payloads in order of i, join them, and keep the first L bytes. That is the container. If no data ${unit} is missing, skip the next step.`,
     `SPARES. ${Unit}s with i >= K are spares. ${Unit} i is in group i mod G, at position p = floor(i / G). Its payload is the sum, over every data ${unit} in the same group (position d), of payload(d) x 1/(p XOR d). Arithmetic is byte by byte in GF(256) with polynomial 0x11D, where addition is XOR. The last data payload is padded with zeros. Solve these linear equations for the missing data payloads.`,
@@ -143,7 +143,7 @@ export function guidePages(set, o) {
     ops = []; pages.push(ops); y = TOP + 16;
     say('Recovery guide: reading the squares', 16, 1, 6);
     say(`This JavaScript is a complete decoder for one ${unit}, and runs in any web browser. Call readSheet(g, ${page.W}, ${page.H}, ${page.blocks}) with the darkness of every square. Use 0 for squares that are missing or unclear${page.photo ? ', in both squares of the pair' : ''}: it repairs them.${page.photo ? '' : ' The clean white margin around the grid is not part of it.'}`, 9.5, 0, 6);
-    for (const t of (page.photo ? PHOTO_REFERENCE : REFERENCE).split('\n')) { ops.push({ t, x: LEFT, y, s: 7.4, mono: 1 }); y += 10; }
+    for (const t of (page.photo ? photoReference(page.copies) : REFERENCE).split('\n')) { ops.push({ t, x: LEFT, y, s: 7.4, mono: 1 }); y += 10; }
   }
   return pages;
 }
@@ -243,8 +243,9 @@ export function drawPage(canvas, ops, [W, H], scale) {
       for (let r = 0; r < o.q.n; r++) for (let c = 0; c < o.q.n; c++) if (o.q.dark(r, c)) g.rect(o.x + c * m, o.y + r * m, m, m);
       g.fill();
     } else if (o.photo) {
-      const { w, grey } = o.photo, c = document.createElement('canvas'); c.width = w; c.height = grey.length / w;
-      const cg = c.getContext('2d'), im = cg.createImageData(w, c.height); new Uint32Array(im.data.buffer).set(Uint32Array.from(grey, (v) => 0xff000000 | (v * 0x10101)));
+      const { w, grey } = o.photo, c = document.createElement('canvas'), W = (c.width = w / FINE), H = (c.height = grey.length / w / FINE), sum = new Float32Array(W * H); // one pixel per square: shrinking more than that at once skips pixels, and looks grainier than the print
+      grey.forEach((v, i) => { sum[((i / w / FINE) | 0) * W + (((i % w) / FINE) | 0)] += v / FINE / FINE; });
+      const cg = c.getContext('2d'), im = cg.createImageData(W, H); new Uint32Array(im.data.buffer).set(Uint32Array.from(sum, (v) => 0xff000000 | (Math.round(v) * 0x10101)));
       cg.putImageData(im, 0, 0); g.imageSmoothingQuality = 'high'; g.drawImage(c, o.x, o.y, o.w, o.h);
     } else if (o.dot) {
       g.beginPath(); g.arc(o.x, o.y, o.dot, 0, 7); g.fill();

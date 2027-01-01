@@ -5,7 +5,7 @@ import { reader, candidates, find, findPhoto } from '../src/read.js';
 import { detector, build } from '../src/detect.js';
 import { readBlocks, joined } from '../src/page.js';
 import { hide, halftone, FINE } from '../src/photo.js';
-import { REFERENCE, PHOTO_REFERENCE } from '../src/reference.js';
+import { REFERENCE, photoReference } from '../src/reference.js';
 import * as C from '../src/core.js';
 
 for (const name of ['easy', 'balanced', 'dense', 'tiny']) test(`full-page format (${name}) survives a missing third, and says when it cannot be read`, () => {
@@ -159,12 +159,22 @@ test('a page hidden in a photo is found and read, upright and sideways, and keep
 test('a picture without a hidden page is not mistaken for one', () => {
   const l = layout('photo-easy-tall'), bits = halftone(l, hide(l, new Uint8Array(l.W * l.H), scene(l), 0)), im = photograph(l, bits, true); assert.equal(findPhoto(im, candidates(im)), null);
 });
-test('the decoder printed for photos reads damaged ones', () => {
-  const readSheet = new Function(`${PHOTO_REFERENCE}; return readSheet;`)(), l = layout('photo-easy-slim'), data = Uint8Array.from({ length: l.bytes - 9 }, rngByte(12)), grid = makePage(l, data, 3), r = rng(5);
-  const g = Array.from(grid, (v, i) => (Math.floor(i / l.W) < l.H * 0.2 ? 0 : (v ? 1 : -1) * (r() < 0.02 ? -1 : 1) * 3 + 2)); assert.deepEqual(Uint8Array.from(readSheet(g, l.W, l.H, l.blocks)), data);
-  assert.equal(PHOTO_REFERENCE.match(/0\.4\b/g).length, 1); assert.ok(PHOTO_REFERENCE.includes('% 48 > 13'));
+test('a photo is read from printers that lay down too much toner or too little, and is the same at 300 dpi', () => {
+  const l = layout('photo-balanced-square'), data = Uint8Array.from({ length: l.bytes }, rngByte(8)), bits = halftone(l, hide(l, makePage(l, data, 77), scene(l))), st = (bits.w + 7) >> 3, on = (x, y) => (x >= 0 && y >= 0 && x < bits.w && y < bits.h && bits.data[y * st + (x >> 3)] & (128 >> (x & 7)) ? 1 : 0);
+  for (let i = 0; i < 20000; i++) { const x = (i * 7919) % bits.w, y = (i * 104729) % bits.h; assert.equal(on(x, y), on(x & ~1, y & ~1)); }
+  for (const least of [1, 4]) { // black when any, or only when all, of a dot and its neighbours to the right, below and across are
+    const d = new Uint8Array(bits.data.length); for (let y = 0; y < bits.h; y++) for (let x = 0; x < bits.w; x++) if (on(x, y) + on(x + 1, y) + on(x, y + 1) + on(x + 1, y + 1) >= least) d[y * st + (x >> 3)] |= 128 >> (x & 7);
+    const im = photograph(l, { ...bits, data: d }, true, { m: 3.4 }), hit = findPhoto(im, candidates(im)); assert.equal(hit?.name, l.name); const dark = new Float32Array(l.W * l.H); reader(l.name).addEvidence(im, hit.pos, dark); assert.deepEqual(readPage(l, dark), data);
+  }
 });
-const PRINTED = ['photo-easy-tall 1972 3806133096', 'photo-easy-slim 1369 187034358', 'photo-easy-square 1423 518401312', 'photo-balanced-tall 3494 1954587258', 'photo-balanced-slim 3006 2316325862', 'photo-balanced-square 2730 1597939582', 'photo-dense-tall 5914 2924972728', 'photo-dense-slim 5272 2495989788', 'photo-dense-square 4456 3949412718'];
+test('the decoder printed for photos reads damaged ones', () => {
+  for (const name of ['photo-easy-slim', 'photo-balanced-square', 'photo-dense-square']) {
+  const l = layout(name), text = photoReference(l.copies), readSheet = new Function(`${text}; return readSheet;`)(), data = Uint8Array.from({ length: l.bytes - 9 }, rngByte(12)), grid = makePage(l, data, 3), r = rng(5);
+  const g = Array.from(grid, (v, i) => (Math.floor(i / l.W) < l.H * 0.2 ? 0 : (v ? 1 : -1) * (r() < 0.02 ? -1 : 1) * 3 + 2)); assert.deepEqual(Uint8Array.from(readSheet(g, l.W, l.H, l.blocks)), data);
+  assert.equal(text.match(/0\.4\b/g).length, 1); assert.ok(text.includes('% 48 > 13')); assert.ok(text.split('\n').length * 10 < 620); // fits under the heading of its page
+  }
+});
+const PRINTED = ['photo-easy-tall 1970 1813383534', 'photo-easy-slim 1756 1686485404', 'photo-easy-square 1484 2113183348', 'photo-balanced-tall 2956 3485253714', 'photo-balanced-slim 2635 3341741244', 'photo-balanced-square 2227 1476458736', 'photo-dense-tall 5914 2924972728', 'photo-dense-slim 5272 2495989788', 'photo-dense-square 4456 3949412718'];
 test('the photo layouts stay as printed', () => { // changing any of these makes existing sheets unreadable
   assert.deepEqual(Object.keys(PHOTOS).map((n) => { const l = layout(n); let h = 0; for (const v of makePage(l, Uint8Array.from({ length: l.bytes }, rngByte(1)), 5)) h = (Math.imul(h, 31) + v) >>> 0; return `${n} ${l.bytes} ${h}`; }), PRINTED);
 });

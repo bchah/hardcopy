@@ -3,7 +3,7 @@
 // around shows in one), then takes the neighbours back out, several times over as the guesses improve. Adding up what
 // all pictures say before taking the blur out beats judging each picture alone: noise averages away, and pictures
 // smeared in different directions fill in for each other.
-import { T, SURE, layout, trust, told } from './page.js';
+import { T, SURE, layout, trust, told, agreed } from './page.js';
 import { kernels } from './simd.js';
 export const MOST = 6; // pictures used at once
 const LAGS = []; for (let y = 0; y <= 4; y++) for (let x = -4; x <= 4; x++) if (y || x >= 0) LAGS.push([x, y]); // half of 9 x 9, the rest mirrors it
@@ -72,8 +72,8 @@ export function build(l, plain) {
         for (let y = 0; y < h; y++) for (let a = 0, p = o + y * S, q = i + y * W; a < w; a++, p++, q++) if (any[q] && !known[p]) { const v = 2 * (tmp[p] + gain * x[p]); dark[q] = v > 12 ? 12 : v < -12 ? -12 : v || 1e-6; }
       }
       if (l.mate) for (let i = 0; i < dark.length; i++) { const m = l.mate[i]; if (m > i) { const v = Math.max(-12, Math.min(12, dark[i] - dark[m])); dark[i] = v; dark[m] = -v; } }
-      const scale = trust(l, dark) || 0.7, a = Math.max(0.1, scale) / 2; let open = 0, cnt = 0, have = 0;
-      for (let y = 0, q = 0; y < H; y++) for (let c = 0, p = (y + P) * S + P; c < W; c++, p++, q++) if (any[q] && !known[p]) { const v = tanh(a * dark[q] + (hint ? hint[q] / 2 : 0)); x[p] = v; open += 1 - v * v; have += told(scale * dark[q]); cnt++; }
+      const scale = trust(l, dark) || 0.7, a = Math.max(0.1, scale) / 2, both = agreed(l, dark); let open = 0, cnt = 0, have = 0;
+      for (let y = 0, q = 0; y < H; y++) for (let c = 0, p = (y + P) * S + P; c < W; c++, p++, q++) if (any[q] && !known[p]) { const v = tanh(a * both[q] + (hint ? hint[q] / 2 : 0)); x[p] = v; open += 1 - v * v; have += told(scale * dark[q]); cnt++; }
       if (have > best.have) best = { have, scale, use, blur, dark: dark.slice() };
       if (round && have < was + 0.003 * cnt) break; was = have; // going on for too long, it starts to believe its own mistakes
       if (open < (round > 1 ? 0.2 : 0.03) * cnt) break; // clear enough
