@@ -46,3 +46,13 @@ function readSheet(g, W, H, blocks) {
       out.push(byte); } }
   return out.slice(2, 2 + out[0] * 256 + out[1]);
 }`;
+// The same for a page hidden in a photo: squares come in pairs, markers are one square wider, and there is more repair data
+const swaps = [
+  ['  // 1. Which', `  const second = (x, y) => (x >> 1) + (y >> 1) & 1 ? y & 1 : x & 1;      // squares come in pairs: 2nd of its pair?
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!second(x, y))
+    g[y * W + x] -= g[(x >> 1) + (y >> 1) & 1 ? (y + 1) * W + x : y * W + x + 1];
+  // 1. Which`],
+  ['if (x % 48 > 12 || y % 48 > 12)', 'if ((x % 48 > 13 || y % 48 > 13) && !second(x, y))'],
+  ['0.533', '0.4'],
+];
+export const PHOTO_REFERENCE = swaps.reduce((s, [a, b]) => s.replace(a, () => b), REFERENCE);

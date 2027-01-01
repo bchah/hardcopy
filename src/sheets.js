@@ -2,8 +2,9 @@
 import qrcode from 'qrcode-generator';
 import { zlibSync } from 'fflate';
 import { bytesForChars, OVERHEAD, PREFIX } from './core.js';
-import { layout, makePage } from './page.js';
-import { REFERENCE } from './reference.js';
+import { layout, makePage, DOT } from './page.js';
+import { hide, halftone, lay, shapeFor, FINE } from './photo.js';
+import { REFERENCE, PHOTO_REFERENCE } from './reference.js';
 
 const MM = 72 / 25.4;
 export const PAPERS = { letter: [612, 792], a4: [595.28, 841.89] };
@@ -22,6 +23,10 @@ export const PAGES = {
   two: { cols: 1, rows: 2, page: 'tiny', mm: 0.23, turned: true },
   four: { cols: 2, rows: 2, page: 'tiny', mm: 0.17 },
 };
+// One page hidden in a photo of this size. Small squares make the better picture, big ones are easier to scan
+export function photoDensity(level, width, height) { const { name, turned } = shapeFor(level, width, height); return { cols: 1, rows: 1, page: name, mm: layout(name).mm, photo: true, turned }; }
+// Paper size, [width, height]. Wide photos go on paper turned sideways
+export const sizeOf = (o) => (o.density.photo && o.density.turned ? [...PAPERS[o.paper]].reverse() : PAPERS[o.paper]);
 const GAP = 11; // squares between parts: puts the next part's markers half a step out, so two parts never look like one
 export const shardMax = (d) => (d.page ? layout(d.page).bytes : bytesForChars(d.chars - PREFIX.length)) - OVERHEAD;
 
@@ -70,7 +75,18 @@ function pageOps(set, i, o) {
     { t: 'Hardcopy sheet. Open the Hardcopy app or hardcopy.html, choose Scan, and ' + (per > 1 ? `scan one ${per === 2 ? 'half' : 'quarter'} at a time${per === 2 ? ', phone sideways' : ', close up'}.` : 'point a camera at the page.') + ' No app? See the recovery guide.', x, y: y + high + 11, s: 7 },
   ];
 }
+function photoOps(set, i, o) {
+  const [W, H] = sizeOf(o), { page, turned } = o.density, l = layout(page), dot = 72 / 600, px = l.px * dot, w = (turned ? l.H : l.W) * px, h = (turned ? l.W : l.H) * px, x = Math.round((W - w) / 2 / dot) * dot, y = Math.round((H - h) / 2 / dot) * dot - 60 * dot, d = DOT * px;
+  const grid = makePage(l, set.bytes(i), (i + parseInt(set.id.slice(0, 2), 16)) & 255), grey = hide(l, grid, o.photo);
+  return [
+    { photo: { bits: () => halftone(l, grey, turned), w: turned ? l.H * FINE : l.W * FINE, grey: turned ? lay(grey, l.W * FINE) : grey }, x, y, w, h },
+    ...[[x - d, y - d], [x + w + d, y - d], [x + w + d, y + h + d], [x - d, y + h + d]].map(([cx, cy]) => ({ dot: (DOT / 2) * px, x: cx, y: cy })),
+    { t: cut(o.caption, 60), x, y: y + h + 20, s: 8 },
+    { t: `Hardcopy ${set.id}, sheet ${i + 1} of ${set.sheets}, ${o.date}${o.locked ? ', password needed' : ''}`, x: x + w, y: y + h + 20, s: 7, right: 1 },
+  ];
+}
 export function sheetOps(set, sheet, o) {
+  if (o.density.photo) return photoOps(set, sheet, o);
   if (o.density.page) return pageOps(set, sheet, o);
   const [W, H] = PAPERS[o.paper], { cols, rows } = o.density, per = cols * rows;
   const level = (set.level ??= levelFor(set.text(0), o.density.version));
@@ -107,12 +123,12 @@ export function guidePages(set, o) {
   say(`${cut(o.title, 70)}   |   Backup ${set.id}   |   ${set.sheets} sheet${set.sheets > 1 ? 's' : ''}${page && !parts ? '' : `, ${set.N} ${unit}s`}   |   ${o.date}`, 9, 0, 12);
   say('The easy way', 13, 1);
   say('1. Open the installed Hardcopy app on a phone, or hardcopy.html in a computer browser. Both work without the internet. Keep a copy on a USB stick stored with these sheets.');
-  say(`2. Choose Scan. Use the camera, or add photos of the sheets. Any order works${parts ? `. Fill the view with one ${per === 2 ? 'half' : 'quarter'} of a sheet at a time${per === 2 ? ', holding the phone sideways' : ''}` : page ? '' : ', and several codes can be in view at once'}.`);
+  say(`2. Choose Scan. Use the camera, or add photos of the sheets. Any order works${page?.photo ? '. Each sheet looks like a photo with a dot near each corner: get the whole photo and all four dots in view' : parts ? `. Fill the view with one ${per === 2 ? 'half' : 'quarter'} of a sheet at a time${per === 2 ? ', holding the phone sideways' : ''}` : page ? '' : ', and several codes can be in view at once'}.`);
   say(`3. The files appear as soon as enough ${unit}s are read${o.locked ? ' and you enter the password' : ''}. ${page ? `Up to a quarter of each ${unit} can be damaged${set.canLose ? `, and any ${set.canLose} of the ${set.N} ${unit}s can be missing` : ''}` : set.canLose ? `Any ${set.canLose} of the ${set.N} codes can be missing or damaged` : 'Every code is needed'}.`, 9.5, 0, 12);
   say('Without hardcopy.html', 13, 1);
   say(page ? 'Everything needed to write a new decoder is here and on the next page. All integers are big-endian.' : 'Everything needed to write a new decoder is below. Every code is ordinary QR text that any QR reader can read. All integers are big-endian.', 9.5, 0, 8);
   for (const t of [
-    ...(page ? [`SQUARES. ${parts ? `Each sheet has up to ${per} separate grids, called parts, numbered ${per === 2 ? 'from the top. They are printed sideways: turn them a quarter turn anticlockwise first' : 'from the top left, row by row'}. Each part` : 'Each sheet'} is a grid of ${page.W} x ${page.H} black and white squares of ${o.density.mm} mm, in ${page.blocks} blocks. Scan it, straighten it, and note how dark each square is. Markers sit every 48 squares, the first centred on square (6, 6) from the top left: a solid 5 x 5 middle inside a white band 2 wide, then two rings of pattern that only help an app find its way. The program on the next page turns the squares into the bytes of the ${unit}.`] : []),
+    ...(page?.photo ? [`SQUARES. Each sheet is a black and white photo with a grid of ${page.W} x ${page.H} squares of ${o.density.mm.toFixed(3)} mm hidden in it, in ${page.blocks} blocks.${o.density.turned ? ' It is printed sideways: turn it a quarter turn clockwise first.' : ''} The grid fills the photo exactly; the centres of the four dots lie 5 squares out from its corners, both ways. Scan it, straighten it, and note how dark each square is on average. Squares come in pairs, one darker than the other, and which of the two it is holds the data. The photo itself and its light and shade cancel out. The program on the next page turns the squares into the bytes of the sheet.`] : page ? [`SQUARES. ${parts ? `Each sheet has up to ${per} separate grids, called parts, numbered ${per === 2 ? 'from the top. They are printed sideways: turn them a quarter turn anticlockwise first' : 'from the top left, row by row'}. Each part` : 'Each sheet'} is a grid of ${page.W} x ${page.H} black and white squares of ${o.density.mm} mm, in ${page.blocks} blocks. Scan it, straighten it, and note how dark each square is. Markers sit every 48 squares, the first centred on square (6, 6) from the top left: a solid 5 x 5 middle inside a white band 2 wide, then two rings of pattern that only help an app find its way. The program on the next page turns the squares into the bytes of the ${unit}.`] : []),
     `${page ? `${unit.toUpperCase()} BYTES.` : `CODE TEXT. "${PREFIX}" followed by base45 (RFC 9285). Decoded bytes:`} [0] version = 1. [1-4] backup id. [5-6] ${unit} index i, from 0 (${parts ? `sheet 1 has parts 0 to ${per - 1}` : `printed ${page ? 'sheet numbers' : 'labels'} count from 1`}). [7-8] K, number of data ${unit}s. [9-10] N, number of ${unit}s in total. [11] G, number of groups. [12] ${page && !parts ? 'always 17' : 'sheet columns x 16 + rows'}. [13-16] L, container length. [17...] payload. Last 4 bytes: CRC-32 (as in zip) of all bytes before them.`,
     `JOINING. ${Unit}s with i < K hold data. Put their payloads in order of i, join them, and keep the first L bytes. That is the container. If no data ${unit} is missing, skip the next step.`,
     `SPARES. ${Unit}s with i >= K are spares. ${Unit} i is in group i mod G, at position p = floor(i / G). Its payload is the sum, over every data ${unit} in the same group (position d), of payload(d) x 1/(p XOR d). Arithmetic is byte by byte in GF(256) with polynomial 0x11D, where addition is XOR. The last data payload is padded with zeros. Solve these linear equations for the missing data payloads.`,
@@ -122,12 +138,12 @@ export function guidePages(set, o) {
   ]) say(t, 9.5, 0, 7);
   y += 8;
   say('Printing and storage', 13, 1);
-  say('Print at 100% or "fit to page" in black on plain white paper; laser lasts longest. Keep sheets flat, dry and out of sunlight. After printing, scan them once to check. ' + (o.locked ? 'The contents are encrypted. Keep the password somewhere safe, apart from these sheets: without it nobody can recover them.' : 'The contents are not encrypted: anyone holding these sheets can read them.'));
+  say(`Print at 100%${page?.photo ? ' (actual size) on a black and white laser printer, with any toner saving mode off, on plain white paper.' : ' or "fit to page" in black on plain white paper; laser lasts longest.'}` + ' Keep sheets flat, dry and out of sunlight. After printing, scan them once to check. ' + (o.locked ? 'The contents are encrypted. Keep the password somewhere safe, apart from these sheets: without it nobody can recover them.' : 'The contents are not encrypted: anyone holding these sheets can read them.'));
   if (page) {
     ops = []; pages.push(ops); y = TOP + 16;
     say('Recovery guide: reading the squares', 16, 1, 6);
-    say(`This JavaScript is a complete decoder for one ${unit}, and runs in any web browser. Call readSheet(g, ${page.W}, ${page.H}, ${page.blocks}) with the darkness of every square. Use 0 for squares that are missing or unclear: it repairs them. The clean white margin around the grid is not part of it.`, 9.5, 0, 6);
-    for (const t of REFERENCE.split('\n')) { ops.push({ t, x: LEFT, y, s: 7.4, mono: 1 }); y += 10; }
+    say(`This JavaScript is a complete decoder for one ${unit}, and runs in any web browser. Call readSheet(g, ${page.W}, ${page.H}, ${page.blocks}) with the darkness of every square. Use 0 for squares that are missing or unclear${page.photo ? ', in both squares of the pair' : ''}: it repairs them.${page.photo ? '' : ' The clean white margin around the grid is not part of it.'}`, 9.5, 0, 6);
+    for (const t of (page.photo ? PHOTO_REFERENCE : REFERENCE).split('\n')) { ops.push({ t, x: LEFT, y, s: 7.4, mono: 1 }); y += 10; }
   }
   return pages;
 }
@@ -170,7 +186,7 @@ export class Pdf {
     if (stream) { this.raw('stream\n'); this.raw(stream); this.raw('\nendstream\n'); }
     this.raw('endobj\n');
   }
-  page(ops) {
+  page(ops, [W, H] = [this.W, this.H]) {
     let c = '', images = '';
     const f = (n) => n.toFixed(3);
     for (const o of ops) {
@@ -178,19 +194,26 @@ export class Pdf {
         const im = qrImage(o.q), id = this.next++;
         this.obj(id, `<</Type/XObject/Subtype/Image/Width ${im.w}/Height ${im.w}/ImageMask true/Decode[1 0]/BitsPerComponent 1/Filter/FlateDecode/Length ${im.data.length}>>`, im.data);
         images += `/I${id} ${id} 0 R`;
-        c += `q ${f(o.s)} 0 0 ${f(o.s)} ${f(o.x)} ${f(this.H - o.y - o.s)} cm /I${id} Do Q\n`;
+        c += `q ${f(o.s)} 0 0 ${f(o.s)} ${f(o.x)} ${f(H - o.y - o.s)} cm /I${id} Do Q\n`;
+      } else if (o.photo) { // one image dot for each printer dot, so the printer has nothing to smooth or to screen
+        const im = o.photo.bits(), id = this.next++, data = zlibSync(im.data, { level: 6 });
+        this.obj(id, `<</Type/XObject/Subtype/Image/Width ${im.w}/Height ${im.h}/ImageMask true/Decode[1 0]/BitsPerComponent 1/Filter/FlateDecode/Length ${data.length}>>`, data);
+        images += `/I${id} ${id} 0 R`;
+        c += `q ${f(o.w)} 0 0 ${f(o.h)} ${f(o.x)} ${f(H - o.y - o.h)} cm /I${id} Do Q\n`;
+      } else if (o.dot) {
+        c += `q 1 J ${f(2 * o.dot)} w ${f(o.x)} ${f(H - o.y)} m ${f(o.x)} ${f(H - o.y)} l S Q\n`;
       } else if (o.line) {
         const [a, b, d, e] = o.line;
-        c += `0.6 w ${f(a)} ${f(this.H - b)} m ${f(d)} ${f(this.H - e)} l S\n`;
+        c += `0.6 w ${f(a)} ${f(H - b)} m ${f(d)} ${f(H - e)} l S\n`;
       } else {
         const flip = o.up ? width(o.t, o.s, o.b) / 2 : 0;
         const shift = o.right ? width(o.t, o.s, o.b) : 0;
-        c += `BT /F${o.mono ? 3 : o.b ? 2 : 1} ${o.s} Tf ${o.up ? `0 1 -1 0 ${f(o.x)} ${f(this.H - o.y - flip)} Tm` : `${f(o.x - shift)} ${f(this.H - o.y)} Td`} (${this.esc(o.t)}) Tj ET\n`;
+        c += `BT /F${o.mono ? 3 : o.b ? 2 : 1} ${o.s} Tf ${o.up ? `0 1 -1 0 ${f(o.x)} ${f(H - o.y - flip)} Tm` : `${f(o.x - shift)} ${f(H - o.y)} Td`} (${this.esc(o.t)}) Tj ET\n`;
       }
     }
     const body = latin(c), cid = this.next++, pid = this.next++;
     this.obj(cid, `<</Length ${body.length}>>`, body);
-    this.obj(pid, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${this.W} ${this.H}]/Contents ${cid} 0 R/Resources<</Font<</F1 3 0 R/F2 4 0 R/F3 6 0 R>>/XObject<<${images}>>>>>>`);
+    this.obj(pid, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${W} ${H}]/Contents ${cid} 0 R/Resources<</Font<</F1 3 0 R/F2 4 0 R/F3 6 0 R>>/XObject<<${images}>>>>>>`);
     this.pages.push(pid);
   }
   blob() {
@@ -204,8 +227,8 @@ export class Pdf {
   }
 }
 
-export function drawPage(canvas, ops, paper, scale) {
-  const [W, H] = PAPERS[paper], g = canvas.getContext('2d');
+export function drawPage(canvas, ops, [W, H], scale) {
+  const g = canvas.getContext('2d');
   canvas.width = Math.round(W * scale); canvas.height = Math.round(H * scale);
   g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
   g.scale(scale, scale); g.fillStyle = '#000';
@@ -219,6 +242,12 @@ export function drawPage(canvas, ops, paper, scale) {
       g.beginPath();
       for (let r = 0; r < o.q.n; r++) for (let c = 0; c < o.q.n; c++) if (o.q.dark(r, c)) g.rect(o.x + c * m, o.y + r * m, m, m);
       g.fill();
+    } else if (o.photo) {
+      const { w, grey } = o.photo, c = document.createElement('canvas'); c.width = w; c.height = grey.length / w;
+      const cg = c.getContext('2d'), im = cg.createImageData(w, c.height); new Uint32Array(im.data.buffer).set(Uint32Array.from(grey, (v) => 0xff000000 | (v * 0x10101)));
+      cg.putImageData(im, 0, 0); g.imageSmoothingQuality = 'high'; g.drawImage(c, o.x, o.y, o.w, o.h);
+    } else if (o.dot) {
+      g.beginPath(); g.arc(o.x, o.y, o.dot, 0, 7); g.fill();
     } else if (o.line) {
       g.lineWidth = 0.6; g.beginPath(); g.moveTo(o.line[0], o.line[1]); g.lineTo(o.line[2], o.line[3]); g.stroke();
     } else {

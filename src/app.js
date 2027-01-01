@@ -1,6 +1,8 @@
 import { zipSync } from 'fflate';
 import * as C from './core.js';
-import { PAPERS, DENSITIES, PAGES, shardMax, sheetOps, guidePages, drawPage, Pdf } from './sheets.js';
+import { DENSITIES, PAGES, photoDensity, sizeOf, shardMax, sheetOps, guidePages, drawPage, Pdf } from './sheets.js';
+import { greys, stand, FINE } from './photo.js';
+import { layout } from './page.js';
 import { LOCK_OVERHEAD } from './lock.js';
 import { createOverlay, FINISH } from './overlay.js';
 import scanSource from 'worker:scan';
@@ -121,7 +123,7 @@ async function shrinkImage(f, max) {
 }
 
 // ---------- make: estimate, preview, PDF ----------
-let run = 0, timer, job = null, urls = [], packing = null, packed = null, inputNote = '';
+let run = 0, timer, job = null, urls = [], packing = null, packed = null, inputNote = '', photo = null, photoReady = null;
 function refresh(sameData) {
   clearTimeout(timer); run++; job = null;
   packing?.cancel(); packing = null;
@@ -161,18 +163,19 @@ async function estimate() {
     }
     const locked = !!$('pass').value, container = packed, qr = $('qr').checked, size = $('density').value, paper = $('paper').value, length = container.length + (locked ? LOCK_OVERHEAD : 0);
     // A short note leaves room for bigger, more forgiving squares
-    const density = qr ? DENSITIES[size] : PAGES[size === 'balanced' && length <= shardMax(PAGES.easy) ? 'easy' : size];
+    const density = photo ? photoDensity(size, photo.width, photo.height) : qr ? DENSITIES[size] : PAGES[size === 'balanced' && length <= shardMax(PAGES.easy) ? 'easy' : size];
     const p = C.plan(length, { shardMax: shardMax(density), spare: +$('spare').value, perSheet: density.cols * density.rows, whole: !qr });
     // File names would show on locked sheets, so don't use them as the title
     const auto = locked ? 'Locked backup' : kind === 'text' ? 'Text note' : files.length === 1 && !text ? files[0].path.split('/').pop() : new Set(files.map((f) => f.path.split('/')[0])).size === 1 ? files[0].path.split('/')[0] : `${list.length} files`;
-    $('title').placeholder = auto;
+    $('title').placeholder = photo ? '' : auto;
     const total = list.reduce((n, f) => n + f.data.length, 0);
     $('est').textContent = qr ? `${count(p.sheets, 'sheet')}, ${count(p.N, 'code')}` : count(p.sheets, 'sheet');
     $('shrink-hint').textContent = !max && p.sheets > 10 ? 'Photos take many sheets. Shrinking them loses detail but saves a lot of paper.' : '';
     if (p.N > C.MAX_CODES || p.sheets > MAX_SHEETS) throw new Error(`This would take ${count(p.sheets, 'sheet')}, more than one backup can hold. Remove some files or shrink the images.`);
+    $('pic-hint').textContent = !photo ? PIC_HINT : 'Print at 100% on a black and white laser printer. To scan, get the whole photo and its four corner dots in view. Level 3 looks most like a photo.';
     $('est-more').textContent = `${fmt(total)}, stored as ${fmt(container.length)}. ${qr ? !p.canLose ? 'Every code is needed: none can be lost.' : `Any ${p.canLose === 1 ? 'one code' : `${p.canLose} codes`}${p.canLoseSheets ? ` or ${count(p.canLoseSheets, 'whole sheet')}` : ''} can be lost.` : p.canLose ? `Any ${p.canLoseSheets === 1 ? 'one sheet' : p.canLoseSheets ? `${p.canLoseSheets} sheets` : `${p.canLose} of the ${p.N} parts`} can be lost, and up to a quarter of ${p.N - p.canLose === 1 ? 'the other' : `each of the other${p.perSheet > 1 ? ' parts' : 's'}`} damaged.` : p.N > 1 ? `Every ${p.perSheet > 1 ? 'part' : 'sheet'} is needed, and up to a quarter of each can be damaged.` : 'Up to a quarter of the sheet can be damaged. Print two if losing it would hurt.'} The PDF adds a ${qr ? 'one' : 'two'}-page recovery guide.`;
     if (p.sheets > WARN_SHEETS) {
-      $('warn').textContent = `That is ${count(p.sheets, 'sheet')} to print, store and scan. Consider removing files${files.some((f) => isImage(f.path)) && !max ? ', shrinking the images' : ''}${$('density').value === (qr ? 'dense' : 'four') ? '' : ' or choosing a higher compression level'}.`;
+      $('warn').textContent = `That is ${count(p.sheets, 'sheet')} to print, store and scan. Consider removing files${files.some((f) => isImage(f.path)) && !max ? ', shrinking the images' : ''}${$('density').value === (qr || photo ? 'dense' : 'four') ? '' : ' or choosing a higher compression level'}.`;
       $('warn').hidden = false;
     }
     $('go').textContent = p.sheets > WARN_SHEETS ? `Make ${count(p.sheets, 'sheet')} anyway` : 'Make PDF';
@@ -180,9 +183,9 @@ async function estimate() {
     const stand = locked ? new Uint8Array(p.length) : container;
     if (locked) crypto.getRandomValues(stand.subarray(0, 60000));
     const set = C.makeSet(stand, p, density.cols, density.rows);
-    const o = { paper, density, title: $('title').value.trim() || auto, date: new Date().toLocaleDateString('en-CA'), locked };
-    drawPage($('preview'), sheetOps(set, 0, o), paper, 2);
-    $('stack').style.aspectRatio = PAPERS[paper].join('/');
+    const o = { paper, density, title: $('title').value.trim() || auto, date: new Date().toLocaleDateString('en-CA'), locked, caption: $('title').value.trim(), photo: photo && photoFor(density) };
+    $('stack').style.aspectRatio = sizeOf(o).join('/');
+    drawPage($('preview'), sheetOps(set, 0, o), sizeOf(o), photo ? ($('stack').clientWidth * (devicePixelRatio || 1)) / sizeOf(o)[0] : 2); // a halftone looks wrong unless drawn at the size it is shown
     $('stack').className = `stack on${p.sheets > 1 ? ' many' : ''}`;
     job = { set, o, p, container }; $('go').disabled = false;
   } catch (e) { if (me === run) { $('est').textContent = $('est-more').textContent = ''; $('stack').className = 'stack'; $('make-err').textContent = e.message; } }
@@ -192,16 +195,38 @@ $('title').oninput = () => refresh(true);
 for (const id of ['density', 'spare', 'paper', 'qr']) $(id).onchange = () => refresh(true);
 
 // ---------- make: QR codes, for the nostalgic ----------
-$('qr').addEventListener('change', () => {
-  for (const o of $('density').options) o.hidden = o.disabled = $('qr').checked && !DENSITIES[o.value]; // QR codes stop at level 3
-  if ($('qr').checked && !DENSITIES[$('density').value]) $('density').value = 'dense';
-  $('spare-label').textContent = $('qr').checked ? 'Spare codes' : 'Spare sheets'; });
+function kindChanged() {
+  const few = $('qr').checked || !!photo; for (const o of $('density').options) o.hidden = o.disabled = few && !DENSITIES[o.value]; // QR codes and photos stop at level 3
+  if (few && !DENSITIES[$('density').value]) $('density').value = 'dense';
+  $('spare-label').textContent = $('qr').checked ? 'Spare codes' : 'Spare sheets';
+}
+$('qr').addEventListener('change', () => { if ($('qr').checked) setPhoto(null); kindChanged(); });
 const legacy = document.querySelector('.legacy');
 function tip(open) { legacy.classList.toggle('open', open); legacy.classList.toggle('shut', !open); $('qr-why').setAttribute('aria-expanded', open); }
 $('qr-why').onclick = () => tip(!legacy.classList.contains('open'));
 legacy.onpointerleave = (e) => { if (e.pointerType === 'mouse') { tip(false); legacy.classList.remove('shut'); } };
 document.addEventListener('pointerdown', (e) => { if (!legacy.contains(e.target)) { tip(false); legacy.classList.remove('shut'); } });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') tip(false); });
+
+// ---------- make: hidden in a photo ----------
+const PIC_HINT = $('pic-hint').textContent;
+function setPhoto(p) {
+  photo?.close(); photo = p; photoReady = null; $('pic-clear').hidden = $('pic-thumb').hidden = !p; $('pic-add').textContent = p ? 'Change photo' : 'Choose photo'; if (!p) { $('pic-hint').textContent = PIC_HINT; return; }
+  const c = $('pic-thumb'); c.height = 88; c.width = Math.round(Math.min(2.5, p.width / p.height) * 88); const k = Math.max(c.width / p.width, 88 / p.height); c.getContext('2d').drawImage(p, (c.width - p.width * k) / 2, 0, p.width * k, p.height * k);
+}
+// The photo in greys, cut to the shape of the page and standing up
+function photoFor({ page, turned }) {
+  if (photoReady?.page === page) return photoReady.data;
+  const l = layout(page), w = (turned ? l.H : l.W) * FINE, h = (turned ? l.W : l.H) * FINE, k = Math.max(w / photo.width, h / photo.height), c = el('canvas', { width: w, height: h }), g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.imageSmoothingQuality = 'high'; g.drawImage(photo, (w - photo.width * k) / 2, (h - photo.height * k) / 2, photo.width * k, photo.height * k);
+  const grey = greys(g.getImageData(0, 0, w, h)); photoReady = { page, data: turned ? stand(grey, w) : grey }; return photoReady.data;
+}
+$('pic-add').onclick = () => $('in-pic').click();
+$('pic-clear').onclick = () => { setPhoto(null); kindChanged(); refresh(true); $('pic-add').focus(); };
+$('in-pic').onchange = async (e) => {
+  const [f] = e.target.files; e.target.value = ''; if (!f) return;
+  try { const p = await createImageBitmap(f); inputNote = ''; $('qr').checked = false; setPhoto(p); kindChanged(); refresh(true); } catch { inputNote = `${f.name} could not be opened as a picture. Try a JPEG or PNG.`; $('make-err').textContent = inputNote; }
+};
 
 // ---------- make: password ----------
 function passwordChanged() {
@@ -244,7 +269,7 @@ $('go').onclick = async () => {
     for (let s = 0; s < set.sheets; s++) {
       $('bar').value = s / set.sheets; await pause();
       if (me !== run) return;
-      pdf.page(sheetOps(set, s, o));
+      pdf.page(sheetOps(set, s, o), sizeOf(o));
     }
     urls.forEach(URL.revokeObjectURL);
     const url = URL.createObjectURL(pdf.blob()); urls = [url];

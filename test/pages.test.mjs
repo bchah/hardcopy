@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { layout, makePage, readPage, evidence, trust, rng } from '../src/page.js';
-import { reader, candidates } from '../src/read.js';
+import { PHOTOS, layout, makePage, readPage, evidence, trust, rng } from '../src/page.js';
+import { reader, candidates, find, findPhoto } from '../src/read.js';
 import { detector, build } from '../src/detect.js';
 import { readBlocks, joined } from '../src/page.js';
-import { REFERENCE } from '../src/reference.js';
+import { hide, halftone, FINE } from '../src/photo.js';
+import { REFERENCE, PHOTO_REFERENCE } from '../src/reference.js';
 import * as C from '../src/core.js';
 
 for (const name of ['easy', 'balanced', 'dense', 'tiny']) test(`full-page format (${name}) survives a missing third, and says when it cannot be read`, () => {
@@ -137,3 +138,33 @@ test('a block that has been read is kept', () => {
   readBlocks(l, only((b) => b >= 2), page); assert.deepEqual(joined(l, page.got), data);
 });
 const rngByte = (s) => { const r = rng(s); return () => r() * 256; };
+// ---------- hidden in a photo ----------
+const scene = (l) => Uint8Array.from({ length: l.W * l.H * FINE * FINE }, (_, i) => { const x = (i % (l.W * FINE)) / l.W / FINE, y = Math.floor(i / l.W / FINE) / l.H / FINE; return y < 0.4 ? 190 + 40 * x : Math.hypot(x - 0.6, y - 0.7) < 0.15 ? 20 : 110 + 60 * Math.sin(40 * x + 90 * y * y); }); // sky, a dark rock, waves
+function photograph(l, bits, dots, { m = 3, wide } = {}) { // the printed photo seen by a camera, slightly in perspective; m: pixels per square
+  const W = Math.ceil(((wide ? l.H : l.W) + 60) * m), H = Math.ceil(((wide ? l.W : l.H) + 60) * m), data = new Uint8Array(W * H), st = (bits.w + 7) >> 3;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let s = 0; for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
+    const X = x + i / 4, Y = y + j / 4, w = 1 - 0.00012 * X, u = ((X / m / w) * 0.98 - 18) * l.px, v = ((Y / m / w) * 0.98 - 18) * l.px;
+    const on = u >= 0 && v >= 0 && u < bits.w && v < bits.h ? bits.data[(v | 0) * st + ((u | 0) >> 3)] & (128 >> (u & 7)) : dots && [[-5, -5], [-5, bits.h / l.px + 5], [bits.w / l.px + 5, -5], [bits.w / l.px + 5, bits.h / l.px + 5]].some(([a, b]) => Math.hypot(a * l.px - u, b * l.px - v) < 2.5 * l.px); s += on ? 40 : 215; } data[y * W + x] = s / 16; }
+  return { width: W, height: H, data };
+}
+test('a page hidden in a photo is found and read, upright and sideways, and keeps the photo’s tone', () => {
+  for (const [name, wide] of [['photo-easy-tall', false], ['photo-balanced-slim', true], ['photo-dense-square', false]]) {
+    const l = layout(name), data = Uint8Array.from({ length: l.bytes }, rngByte(l.seed)), grid = makePage(l, data, 200), pic = scene(l), grey = hide(l, grid, pic), bits = halftone(l, grey, wide);
+    const tone = (g) => { let s = 0; for (const v of g) s += v; return s / g.length; }, plain = hide(l, grid, pic, 0); assert.ok(Math.abs(tone(grey) - 128) < 40 && Math.abs(tone(plain) - tone(grey)) < 8);
+    const im = photograph(l, bits, true, { wide, m: 3.4 }), hit = findPhoto(im, candidates(im)); assert.equal(hit?.name, name); assert.ok(hit.fit > 0.5);
+    const dark = new Float32Array(l.W * l.H), { tag } = reader(name).addEvidence(im, hit.pos, dark); assert.equal(tag, 200); assert.deepEqual(readPage(l, dark), data);
+    assert.equal(find(im, candidates(im), ['easy', 'balanced', 'dense', 'tiny']), null);
+  }
+});
+test('a picture without a hidden page is not mistaken for one', () => {
+  const l = layout('photo-easy-tall'), bits = halftone(l, hide(l, new Uint8Array(l.W * l.H), scene(l), 0)), im = photograph(l, bits, true); assert.equal(findPhoto(im, candidates(im)), null);
+});
+test('the decoder printed for photos reads damaged ones', () => {
+  const readSheet = new Function(`${PHOTO_REFERENCE}; return readSheet;`)(), l = layout('photo-easy-slim'), data = Uint8Array.from({ length: l.bytes - 9 }, rngByte(12)), grid = makePage(l, data, 3), r = rng(5);
+  const g = Array.from(grid, (v, i) => (Math.floor(i / l.W) < l.H * 0.2 ? 0 : (v ? 1 : -1) * (r() < 0.02 ? -1 : 1) * 3 + 2)); assert.deepEqual(Uint8Array.from(readSheet(g, l.W, l.H, l.blocks)), data);
+  assert.equal(PHOTO_REFERENCE.match(/0\.4\b/g).length, 1); assert.ok(PHOTO_REFERENCE.includes('% 48 > 13'));
+});
+const PRINTED = ['photo-easy-tall 1972 3806133096', 'photo-easy-slim 1369 187034358', 'photo-easy-square 1423 518401312', 'photo-balanced-tall 3494 1954587258', 'photo-balanced-slim 3006 2316325862', 'photo-balanced-square 2730 1597939582', 'photo-dense-tall 5914 2924972728', 'photo-dense-slim 5272 2495989788', 'photo-dense-square 4456 3949412718'];
+test('the photo layouts stay as printed', () => { // changing any of these makes existing sheets unreadable
+  assert.deepEqual(Object.keys(PHOTOS).map((n) => { const l = layout(n); let h = 0; for (const v of makePage(l, Uint8Array.from({ length: l.bytes }, rngByte(1)), 5)) h = (Math.imul(h, 31) + v) >>> 0; return `${n} ${l.bytes} ${h}`; }), PRINTED);
+});

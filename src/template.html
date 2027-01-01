@@ -70,6 +70,12 @@
         <label for="paper">Paper</label>
         <select id="paper"><option value="letter">Letter</option><option value="a4">A4</option></select>
       </div>
+      <div class="field wide" id="pic-field">
+        <span class="name" id="pic-label">Disguise as a photo (optional)</span>
+        <div class="row"><canvas id="pic-thumb" hidden aria-hidden="true"></canvas><button type="button" id="pic-add" aria-describedby="pic-hint">Choose photo</button><button type="button" id="pic-clear" class="quiet" hidden>Remove photo</button></div>
+        <p class="hint" id="pic-hint">The data is hidden in the dots of a black and white picture. Holds about half as much per sheet.</p>
+        <input type="file" id="in-pic" accept="image/*" hidden>
+      </div>
       <div class="legacy">
         <label><input type="checkbox" id="qr" aria-describedby="qr-tip"> Use QR codes <span class="tag">Legacy</span></label>
         <button type="button" id="qr-why" aria-label="About QR codes" aria-expanded="false" aria-controls="qr-tip">?</button>

@@ -1,6 +1,6 @@
 // Reads full-page sheets in a worker. Evidence from every picture is kept per page until that page can be rebuilt.
 import { T, LAYOUTS, layout, evidence, cellProgress, readBlocks, joined, makePage } from './page.js';
-import { reader, candidates, find } from './read.js';
+import { reader, candidates, find, findPhoto } from './read.js';
 import { detector, MOST } from './detect.js';
 import { toGray } from './rescue.js';
 const NAMES = Object.keys(LAYOUTS);
@@ -29,7 +29,7 @@ function read(im, photo) {
   const pages = [], areas = [], keys = new Set(), most = (h) => h.name !== 'tiny' || h.pos.size > 0.6 * layout('tiny').nodes; let cand = null, next = null, hits = [];
   const look = () => {
     cand ??= candidates(im, last ? scale(last.pos) : 0);
-    const hit = areas.length ? find(im, cand.without((p) => areas.some((a) => a(p)), photo ? 0 : scale(areas.pos)), ['tiny']) : (last && find(im, cand, [last.name])) ?? find(im, cand, NAMES);
+    const hit = areas.length ? find(im, cand.without((p) => areas.some((a) => a(p)), photo ? 0 : scale(areas.pos)), ['tiny']) : (last && (layout(last.name).photo ? findPhoto : find)(im, cand, [last.name])) ?? find(im, cand, NAMES) ?? findPhoto(im, cand);
     if (hit) { areas.push(around(hit.pos)); areas.pos = hit.pos; } return hit;
   };
   // Followed by its markers alone, a page that has moved by one marker looks the same: see that the patterns around them fit
@@ -45,7 +45,7 @@ function read(im, photo) {
   blind = next ? 0 : blind + 1; last = next ?? (blind > 5 ? null : last); return pages;
 }
 function use(im, hit, keys) {
-  const l = layout(hit.name), rd = reader(hit.name), s = rd.measure(im, hit.pos), key = `${hit.name}-${s.tag}`, rough = (i) => -2 * s.z[i];
+  const l = layout(hit.name), rd = reader(hit.name), s = rd.measure(im, hit.pos), key = `${hit.name}-${s.tag}`, rough = l.photo ? (i) => s.z[l.mate[i]] - s.z[i] : (i) => -2 * s.z[i];
   // For the app to draw with. nodes: which marker each of marks is, counted row by row with cols + 1 to a row.
   // key: the same for every picture of one page. cells: how far each cell between markers has been read, 0 to 1.
   const info = { key, layout: hit.name, tag: s.tag, cols: l.cols, rows: l.rows, nodes: [...hit.pos.keys()], marks: [...hit.pos.values()].map((p) => p.map(Math.round)), cells: Array(l.cols * l.rows).fill(0), quality: 0, have: 0 };

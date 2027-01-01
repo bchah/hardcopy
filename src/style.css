@@ -38,6 +38,7 @@ textarea{width:100%;border:0;border-bottom:1.5px solid var(--desk2);resize:verti
 .field label{display:block;font-weight:600;font-size:14px;margin-bottom:4px}
 .field select,.field input{width:100%;min-height:44px;border:1.5px solid var(--soft);border-radius:6px;padding:8px;background:var(--paper)}
 .wide,#shrink-field{grid-column:1/-1}
+.field .name{display:block;font-weight:600;font-size:14px;margin-bottom:4px}#pic-thumb{height:44px;border-radius:4px}
 .pass{flex-wrap:nowrap}.pass input{flex:1;min-width:0}#pass-more label{margin-top:12px}
 .warn{margin:0;padding:10px 12px;border-left:4px solid var(--mark);background:var(--paper);font-size:15px}
 #unlock input{flex:1 1 220px;min-height:44px;border:1.5px solid var(--soft);border-radius:6px;padding:8px;background:var(--desk)}#unlock label{display:block;font-weight:600;margin-bottom:4px}

@@ -29,7 +29,7 @@ export function build(l, plain) {
   const { W, H, cols, rows, nodes, place, nodeAt } = l, P = 2, S = (W + 8) & ~3, NP = S * (H + 4), tiles = cols * rows; // two squares of white paper all round, a few more on the right
   const { data, conv, dot } = kernels(NP * (4 + MOST) + 32, plain), arr = (k) => data.subarray(k * NP, (k + 1) * NP), REST = NP, SUM = 2 * NP, TMP = 3 * NP, TAPS = (4 + MOST) * NP;
   const x = arr(0), rest = arr(1), sum = arr(2), tmp = arr(3), taps = data.subarray(TAPS, TAPS + 25); // x: best guess of every square, 1 dark to -1 light
-  const FIXED = new Float32Array(NP).fill(-1); // squares known beforehand, 0 = data
+  const FIXED = new Float32Array(NP).fill(l.photo ? 0 : -1); // squares known beforehand, 0 = data
   for (let y = 0; y < H; y++) FIXED.fill(0, (y + P) * S + P, (y + P) * S + P + W);
   for (let n = 0; n < nodes; n++) { const [nx, ny] = nodeAt(n); for (let y = -5; y <= 5; y++) for (let a = -5; a <= 5; a++) FIXED[(ny + y + P) * S + nx + a + P] = place[n][(y + 5) * 11 + a + 5]; }
   const area = Array.from({ length: tiles }, (_, t) => { const c = t % cols, r = (t / cols) | 0, w = c < cols - 1 ? T : W - c * T, h = r < rows - 1 ? T : H - r * T; return { o: (r * T + P) * S + c * T + P, i: r * T * W + c * T, w, h, w4: (w + 15) & ~15 }; }); // o: with the white edge, i: without
@@ -71,6 +71,7 @@ export function build(l, plain) {
         const { o, i, w, h, w4 } = area[t]; taps.set(m); conv(TMP + o, SUM + o, TAPS, w4, h, S, 0);
         for (let y = 0; y < h; y++) for (let a = 0, p = o + y * S, q = i + y * W; a < w; a++, p++, q++) if (any[q] && !known[p]) { const v = 2 * (tmp[p] + gain * x[p]); dark[q] = v > 12 ? 12 : v < -12 ? -12 : v || 1e-6; }
       }
+      if (l.mate) for (let i = 0; i < dark.length; i++) { const m = l.mate[i]; if (m > i) { const v = Math.max(-12, Math.min(12, dark[i] - dark[m])); dark[i] = v; dark[m] = -v; } }
       const scale = trust(l, dark) || 0.7, a = Math.max(0.1, scale) / 2; let open = 0, cnt = 0, have = 0;
       for (let y = 0, q = 0; y < H; y++) for (let c = 0, p = (y + P) * S + P; c < W; c++, p++, q++) if (any[q] && !known[p]) { const v = tanh(a * dark[q] + (hint ? hint[q] / 2 : 0)); x[p] = v; open += 1 - v * v; have += told(scale * dark[q]); cnt++; }
       if (have > best.have) best = { have, scale, use, blur, dark: dark.slice() };

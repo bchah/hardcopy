@@ -1,6 +1,6 @@
 // Finds a full-page sheet in a picture. Finds markers, works out which part of the page each belongs to from the
 // pattern around it, then follows the page marker by marker, so curled or tilted paper is handled piece by piece.
-import { T, TAGS, TAG_RING, PLACE_RING, layout } from './page.js';
+import { T, TAGS, TAG_RING, PLACE_RING, PHOTOS, DOT, layout } from './page.js';
 import { detector } from './detect.js';
 
 function solve(A, b) {
@@ -54,6 +54,12 @@ export function candidates(im, near = 0) { // near: pixels per square where the 
       all.sort((p, q) => q.s - p.s);
       for (const p of all) { if (out.every((o) => Math.hypot(o.x - p.x, o.y - p.y) > 5 * Math.max(o.m, p.m))) out.push(p); if (out.length >= 160) break; }
       const g = { all: out, grids: [] }; if (!skip) groups.set(k, g); return g;
+    },
+    dots(n) { // the same for the dots around a photo: nothing else is as black on as white
+      const k = first[n]; if (k === undefined || k >= SIZES.length) return null;
+      const all = [], out = []; for (let s = k; s < Math.min(SIZES.length, k + (k === 6 ? 5 : 4)); s++) all.push(...(found[s] ??= blobs(im, I, J, SIZES[s])));
+      all.sort((p, q) => q.d - p.d); for (const p of all) { if (out.every((o) => Math.hypot(o.x - p.x, o.y - p.y) > 5 * Math.max(o.m, p.m))) out.push(p); if (out.length >= 24) break; }
+      return out;
     } });
   return make();
 }
@@ -61,6 +67,7 @@ function blobs({ width: w, height: h }, I, J, m) {
   const w1 = w + 1, a = Math.max(2, Math.round(2.4 * m)), b = Math.round(4.6 * m), c = Math.round(9 * m), st = Math.max(2, Math.round(m * 0.7)), na = 1 / (4 * a * a), nb = 1 / (4 * b * b - 4 * a * a), nc = 1 / (4 * c * c), all = [];
   if (2 * c >= Math.min(w, h)) return all;
   const a1 = a * w1 + a, a2 = a * w1 - a, b1 = b * w1 + b, b2 = b * w1 - b, c1 = c * w1 + c, c2 = c * w1 - c; // from the middle of a box to its corners
+  const contrast = (o) => { const A = (I[o + a1] - I[o + a2] - I[o - a2] + I[o - a1]) | 0; return (((I[o + b1] - I[o + b2] - I[o - b2] + I[o - b1]) | 0) - A) * nb - A * na; };
   const val = (o) => {
     const A = (I[o + a1] - I[o + a2] - I[o - a2] + I[o - a1]) | 0, diff = (((I[o + b1] - I[o + b2] - I[o - b2] + I[o - b1]) | 0) - A) * nb - A * na; if (diff < 12) return 0;
     const M = ((I[o + c1] - I[o + c2] - I[o - c2] + I[o - c1]) | 0) * nc; return diff / Math.sqrt(Math.max(30, ((J[o + c1] - J[o + c2] - J[o - c2] + J[o - c1]) >>> 0) * nc - M * M));
@@ -72,7 +79,7 @@ function blobs({ width: w, height: h }, I, J, m) {
     let p = (c + j * st) * w1 + c + i * st, top = v; // then to the pixel
     for (let e = st >> 1; e; e >>= 1) { const p0 = p; for (let y = -e; y <= e; y += e) for (let x = -e; x <= e; x += e) { const s = val(p0 + y * w1 + x); if (s > top) { top = s; p = p0 + y * w1 + x; } } }
     if (top < 0.9) continue; const sub = (l, r) => { const d = l + r - 2 * top; return d < 0 ? Math.max(-0.5, Math.min(0.5, (l - r) / (2 * d))) : 0; };
-    all.push({ x: (p % w1) + sub(val(p - 1), val(p + 1)), y: Math.floor(p / w1) + sub(val(p - w1), val(p + w1)), s: top, m });
+    all.push({ x: (p % w1) + sub(val(p - 1), val(p + 1)), y: Math.floor(p / w1) + sub(val(p - w1), val(p + w1)), s: top, d: contrast(p), m });
   }
   return all;
 }
@@ -93,6 +100,29 @@ export function find(im, cand, names, least = FIT) { // returns { name, pos, fit
     }
   }
   for (const w of weak.sort((a, b) => b.r.s - a.r.s).slice(0, 3)) { const hit = accept(w); if (hit) return hit; }
+  return null;
+}
+// A photo has nothing to see but a dot near each corner. Try sets of four that could be them, for every shape, size and
+// quarter turn that fits, and see if the patterns hidden under the corners of the photo are there.
+export function findPhoto(im, cand, names = Object.keys(PHOTOS), least = 0.3) {
+  const shapes = names.map((name) => { const { W, H } = layout(name); return { name, w: W + 2 * DOT, h: H + 2 * DOT, from: [[-DOT, -DOT], [W + DOT, -DOT], [W + DOT, H + DOT], [-DOT, H + DOT]] }; });
+  for (let n = 0, all; (all = cand.dots(n)); n++) {
+    const close = (a, b) => a.m < 2 * b.m && b.m < 2 * a.m, sets = [];
+    for (let a = 0; a < all.length; a++) for (let c = a + 1; c < all.length; c++) { // a and c: opposite corners
+      const A = all[a], C = all[c], dx = C.x - A.x, dy = C.y - A.y, d = Math.hypot(dx, dy); if (!close(A, C) || d < 200 * A.m) continue;
+      const left = [], right = []; for (let b = a + 1; b < all.length; b++) { const B = all[b]; if (b === c || !close(A, B) || !close(C, B)) continue; const off = (dx * (B.y - A.y) - dy * (B.x - A.x)) / d / d, along = (dx * (B.x - A.x) + dy * (B.y - A.y)) / d / d; if (along > -0.1 && along < 1.1 && Math.abs(off) > 0.25 && Math.abs(off) < 0.75) (off > 0 ? left : right).push(B); }
+      for (const B of right) for (const D of left) {
+        const q = [A, B, C, D], side = q.map((p, i) => Math.hypot(p.x - q[(i + 1) & 3].x, p.y - q[(i + 1) & 3].y)), m = (A.m + B.m + C.m + D.m) / 4, one = (side[0] + side[2]) / 2, two = (side[1] + side[3]) / 2;
+        if (q.some((p, i) => { const r = q[(i + 1) & 3], t = q[(i + 2) & 3]; return (r.x - p.x) * (t.y - r.y) - (r.y - p.y) * (t.x - r.x) < 0.25 * side[i] * side[(i + 1) & 3]; })) continue;
+        sets.push({ q, one, two, m, s: (A.d + B.d + C.d + D.d) / 60 - 2 * Math.abs(Math.log(side[0] / side[2])) - 2 * Math.abs(Math.log(side[1] / side[3])) });
+      }
+    }
+    for (const { q, one, two, m } of sets.sort((a, b) => b.s - a.s).slice(0, 12)) for (const { name, w, h, from } of shapes) for (let t = 0; t < 4; t++) {
+      const x = (t & 1 ? two : one) / w, y = (t & 1 ? one : two) / h; if (x / y > 1.7 || y / x > 1.7 || Math.sqrt(x * y) > 1.5 * m || Math.sqrt(x * y) < 0.6 * m) continue;
+      const pos = reader(name).corners(im, homography(from, [0, 1, 2, 3].map((i) => [q[(i + t) & 3].x, q[(i + t) & 3].y]))), fit = pos ? reader(name).fit(im, pos) : 0;
+      if (fit > least) return { name, pos, fit };
+    }
+  }
   return null;
 }
 const key = (i, j) => (i + 50) * 100 + j + 50, turn = (k, r) => { let i = Math.floor(k / 100) - 50, j = (k % 100) - 50; for (; r; r--) [i, j] = [-j, i]; return [i, j]; };
@@ -153,7 +183,7 @@ function place(grid, { r, dc, dr }) {
 // ---------- step 3: every marker's exact place ----------
 // The picture is sampled every half square around where the marker should be, so trying a shift is only a matter of
 // comparing other samples. Then once more, finer. A parabola through the best and its neighbours gives the exact place.
-const stats = PLACE.map((p) => { let s = 0; for (const v of p) s += v; return { s, v: 121 - (s * s) / 121 }; }), PATCH = new Float32Array(75 * 75), TRY = new Float32Array(289);
+const stats = PLACE.map((p) => { let s = 0; for (const v of p) s += v; return { s, v: 121 - (s * s) / 121 }; }), PAIRS = l.photo && PLACE.map((p) => { const o = []; for (let y = 1; y < 11; y++) for (let x = 1; x < 11; x++) { const m = l.mate[(y + 1) * W + x + 1], i = (y + 1) * W + x + 1; if (m > i) o.push(x, y, (m % W) - 1, ((m / W) | 0) - 1, -p[y * 11 + x]); } return Int8Array.from(o); }), PATCH = new Float32Array(75 * 75), TRY = new Float32Array(289);
 function refine(im, h, node, reach) { // reach: in squares
   const [cx, cy] = CENTRE[node], w = h[6] * cx + h[7] * cy + h[8], X = (h[0] * cx + h[1] * cy + h[2]) / w, Y = (h[3] * cx + h[4] * cy + h[5]) / w, p = PLACE[node], { s: ps, v: pv } = stats[node];
   const ax = (h[0] - X * h[6]) / w, ay = (h[3] - Y * h[6]) / w, bx = (h[1] - X * h[7]) / w, by = (h[4] - Y * h[7]) / w; let x = 0, y = 0, best = -1; // a marker is small enough to ignore perspective
@@ -161,6 +191,10 @@ function refine(im, h, node, reach) { // reach: in squares
     const n = 10 * k + 2 * R + 1, half = (n - 1) / 2, span = 2 * R + 1, x0 = x, y0 = y; let bi = 0, bj = 0; best = -1;
     for (let j = 0; j < n; j++) { if (j % k > 2 * R) continue; for (let i = 0; i < n; i++) { if (i % k > 2 * R) continue; const u = x0 + (i - half) / k, v = y0 + (j - half) / k; PATCH[j * n + i] = at(im, X + u * ax + v * bx, Y + u * ay + v * by); } }
     for (let sj = 0; sj < span; sj++) for (let si = 0; si < span; si++) {
+      if (PAIRS) { // in a photo only the difference within each pair counts
+        const e = PAIRS[node]; let dd = 0, dp = 0; for (let q = 0; q < e.length; q += 5) { const d = PATCH[(e[q + 1] * k + sj) * n + si + e[q] * k] - PATCH[(e[q + 3] * k + sj) * n + si + e[q + 2] * k]; dd += d * d; dp += d * e[q + 4]; }
+        const s = dd > 50 ? dp / Math.sqrt(dd * 50) : 0; TRY[sj * span + si] = s; if (s > best) { best = s; bi = si; bj = sj; } continue;
+      }
       let a = 0, aa = 0, ap = 0; for (let j = 0, q = 0; j < 11; j++) for (let i = 0, o = (j * k + sj) * n + si; i < 11; i++, q++, o += k) { const g = PATCH[o]; a += g; aa += g * g; ap += g * p[q]; }
       const va = aa - (a * a) / 121, s = va > 200 ? -(ap - (a * ps) / 121) / Math.sqrt(va * pv) : 0; TRY[sj * span + si] = s; if (s > best) { best = s; bi = si; bj = sj; }
     }
@@ -169,6 +203,13 @@ function refine(im, h, node, reach) { // reach: in squares
     x = x0 + (bi + sub(1, bi) - R) / k; y = y0 + (bj + sub(span, bj) - R) / k;
   }
   return { s: best, p: [X + x * ax + y * bx, Y + x * ay + y * by] };
+}
+// Photo: given roughly where it lies, look for the markers under its corners and go on from there
+function corners(im, h) {
+  if (!h) return null; const ids = [0, COLS, NODES - 1 - COLS, NODES - 1], pos = new Map(); for (const n of ids) { const r = refine(im, h, n, 4); if (r && r.s > 0.45) pos.set(n, r.p); }
+  if (pos.size < 3) return null; const at = ids.map((n) => [n, pos.get(n) ?? spot(h, ...CENTRE[n])]), g = homography(at.map(([n]) => CENTRE[n]), at.map(([, p]) => p));
+  for (let n = 0; n < NODES; n++) { const r = refine(im, g, n, 4); if (r && r.s > 0.45) pos.set(n, r.p); }
+  return pos.size > 0.3 * NODES ? grow(im, pos) : null;
 }
 // Follow the page outwards from the markers known roughly. Returns picture positions of all markers found.
 function grow(im, from, sure = 0.45) {
@@ -199,7 +240,9 @@ const follow = (im, last, cand) => (last && track(im, last)) ?? find(im, cand ??
 function fit(im, pos) {
   let sum = 0, n = 0; const z = new Float32Array(40);
   for (const i of pos.keys()) {
-    const h = localMap(pos, i); if (!h) continue; const [cx, cy] = CENTRE[i]; PLACE_RING.forEach(([x, y], q) => { z[q] = -at(im, ...spot(h, cx + x, cy + y)); });
+    const h = localMap(pos, i); if (!h) continue; const [cx, cy] = CENTRE[i];
+    if (PAIRS) { const e = PAIRS[i]; let dd = 50, dp = 0; for (let q = 0; q < e.length; q += 5) { const d = at(im, ...spot(h, cx + e[q] - 5, cy + e[q + 1] - 5)) - at(im, ...spot(h, cx + e[q + 2] - 5, cy + e[q + 3] - 5)); dd += d * d; dp += d * e[q + 4]; } sum += dp / Math.sqrt(dd * 50); n++; continue; }
+    PLACE_RING.forEach(([x, y], q) => { z[q] = -at(im, ...spot(h, cx + x, cy + y)); });
     const d = level(z); let s = 0; for (let q = 0; q < 40; q++) s += z[q] * RINGS[i][q]; sum += s / (d + 5); n++;
   }
   return n ? sum / n : 0;
@@ -234,6 +277,12 @@ function measure(im, pos) {
   }
   for (let y = 0, p = 0; y < H; y++) for (let x = 0, s = 0, t = 0, n = 0, i = (y + 1) * W1 + 1; x < W; x++, p++, i++) { if (seen[p]) { const v = G[p]; s += v; t += v * v; n++; } SUM[i] = SUM[i - W1] + s; SQ[i] = SQ[i - W1] + t; CNT[i] = CNT[i - W1] + n; }
   for (let y = 0, p = 0; y < H; y++) for (let x = 0; x < W; x++, p++) if (seen[p]) { const m = mean(SUM, x, y, 16); z[p] = (G[p] - m) / (Math.sqrt(Math.max(0, mean(SQ, x, y, 16) - m * m)) + 3); }
+  if (l.photo) { // take the photo itself away: what changes slowly. Then weigh by how busy it is around here
+    const D = new Float32Array(W * H); for (let y = 0, p = 0; y < H; y++) for (let x = 0; x < W; x++, p++) if (seen[p]) D[p] = G[p] - mean(SUM, x, y, 2);
+    for (let y = 0, p = 0; y < H; y++) for (let x = 0, t = 0, i = (y + 1) * W1 + 1; x < W; x++, p++, i++) { if (seen[p]) t += D[p] * D[p]; SQ[i] = SQ[i - W1] + t; }
+    for (let y = 0, p = 0; y < H; y++) for (let x = 0; x < W; x++, p++) if (seen[p]) z[p] = Math.max(-3, Math.min(3, D[p] / (Math.sqrt(Math.max(0, mean(SQ, x, y, 8))) + 1)));
+    for (const n of pos.keys()) { const [nx, ny] = nodeAt(n); l.tags.forEach(([x, y], j) => { const i = (ny + y) * W + nx + x, m = l.mate[i]; if (seen[i] && seen[m]) tagSum[j] -= z[i] - z[m]; }); }
+  } else
   // the tag against its near surroundings, as the marker inside throws its light and shade on it
   for (const n of pos.keys()) { const [nx, ny] = nodeAt(n); TAG_RING.forEach(([x, y], j) => { const u = nx + x, v = ny + y; if (seen[v * W + u]) tagSum[j] -= G[v * W + u] - mean(SUM, u, v, 3); }); }
   const tags = TAGS.map((t) => { let s = 0; for (let i = 0; i < 48; i++) s += tagSum[i] * t[i]; return s; }), top = Math.max(...tags), tag = tags.indexOf(top); tags[tag] = -Infinity;
@@ -242,5 +291,5 @@ function measure(im, pos) {
 // Adds this picture's evidence to `dark` (one number per square; > 0 dark). Returns { cells, tag, margin }
 function addEvidence(im, pos, dark) { const s = measure(im, pos), D = detector(l.name), one = D.detect([D.picture(s)]).dark; for (let i = 0; i < one.length; i++) dark[i] += one[i]; return s; }
 
-return { locate, place, grow, follow, track, fit, measure, addEvidence };
+return { locate, place, grow, follow, track, fit, measure, addEvidence, corners };
 }

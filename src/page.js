@@ -9,13 +9,22 @@ export const T = 48, MARK = 13; // squares between markers, and the width of a m
 // Everything here is printed on people's sheets: changing any number makes existing sheets unreadable
 export const LAYOUTS = { easy: { cols: 5, rows: 7, mm: 0.7, blocks: 3, seed: 505 }, balanced: { cols: 7, rows: 9, mm: 0.54, blocks: 5, seed: 101 }, dense: { cols: 9, rows: 12, mm: 0.423, blocks: 9, seed: 404 },
   tiny: { cols: 11, rows: 15, mm: 0.34, blocks: 14, seed: 606 } };
-const RATE = 0.533; // share of the squares carrying data; the rest repairs damage
+// Data hidden in a printed photo. The squares come in pairs, one darker and one lighter than the photo is there, so that
+// every pair keeps the photo's own tone. Which of the two is darker is the bit. px: width of a square at 600 dpi.
+export const PHOTOS = Object.fromEntries([['easy', 16, [[5, 7], [4, 6], [5, 5]], 3], ['balanced', 12, [[7, 9], [6, 9], [7, 7]], 4], ['dense', 10, [[9, 12], [8, 12], [9, 9]], 6]]
+  .flatMap(([level, px, sizes, blocks], i) => ['tall', 'slim', 'square'].map((shape, j) => [`photo-${level}-${shape}`, { photo: true, level, shape, px, cols: sizes[j][0], rows: sizes[j][1], mm: (px * 25.4) / 600, blocks, seed: 707 + 10 * i + j }])));
+export const DOT = 5; // a round dot, 5 squares wide, sits this far out from each corner of the photo, both ways
+// The other square of a pair: blocks of 2 x 2 squares hold two pairs, side by side in one block, on top of each other in the next
+const upright = (x, y) => ((x >> 1) + (y >> 1)) & 1;
+const mateOf = (W, i) => (upright(i % W, (i / W) | 0) ? (((i / W) | 0) ^ 1) * W + (i % W) : i ^ 1); // W is even
+const RATE = 0.533, PHOTO_RATE = 0.4; // share of the squares carrying data; the rest repairs damage
 const ring = (d) => { const o = []; for (let y = -d; y <= d; y++) for (let x = -d; x <= d; x++) if (Math.max(Math.abs(x), Math.abs(y)) === d) o.push([x, y]); return o; };
 export const TAG_RING = ring(6), PLACE_RING = ring(5);
 export const TAGS = (() => { const r = rng(55); return Array.from({ length: 256 }, () => Int8Array.from({ length: 48 }, () => (r() < 0.5 ? 1 : -1))); })();
 const ready = new Map();
 export function layout(name) {
   if (ready.has(name)) return ready.get(name);
+  if (PHOTOS[name]) { const l = photoLayout(name); ready.set(name, l); return l; }
   const { cols, rows, mm, blocks, seed } = LAYOUTS[name], W = T * cols + MARK, H = T * rows + MARK, nodes = (cols + 1) * (rows + 1), place = [], reserved = new Uint8Array(W * H), spots = [];
   let r = rng(seed);
   // marker: rings by distance from its centre. 0-2 dark, 3-4 light, 5 place pattern, 6 page tag. Out of focus, data
@@ -34,6 +43,21 @@ export function layout(name) {
   ready.set(name, l); return l;
 }
 
+function photoLayout(name) {
+  const { cols, rows, blocks, seed } = PHOTOS[name], W = T * cols + 14, H = T * rows + 14, C1 = cols + 1, nodes = C1 * (rows + 1), place = [], reserved = new Uint8Array(W * H).fill(1), spots = [], tags = [];
+  const mate = new Int32Array(W * H); for (let i = 0; i < W * H; i++) mate[i] = mateOf(W, i);
+  // Every 48 squares is a marker of 14 x 14 squares, which looks like the rest: the middle 10 x 10 are a pattern unique
+  // to that spot, the edge is the page tag. place: 11 x 11 as on other pages, the first row and column are 0, unknown.
+  let r = rng(seed); const nodeAt = (i) => [6 + T * (i % C1), 6 + T * Math.floor(i / C1)];
+  for (let n = 0; n < nodes; n++) { const p = new Int8Array(121); for (let y = 2; y < 12; y++) for (let x = 2; x < 12; x++) { const m = mateOf(W, y * W + x), a = m % W, b = (m / W) | 0; if (m > y * W + x) { const v = r() < 0.5 ? 1 : -1; p[(y - 1) * 11 + x - 1] = v; p[(b - 1) * 11 + a - 1] = -v; } } place.push(p); }
+  for (let y = 0; y < 14; y++) for (let x = 0; x < 14; x++) if ((x < 2 || y < 2 || x > 11 || y > 11) && mateOf(W, y * W + x) > y * W + x) tags.push([x - 6, y - 6]);
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) if (mate[i] > i && (x % T > 13 || y % T > 13)) { spots.push(i); reserved[i] = 0; }
+  r = rng(202); for (let i = spots.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [spots[i], spots[j]] = [spots[j], spots[i]]; }
+  const N = Math.floor(spots.length / blocks / 8) * 8, K = Math.round((N * PHOTO_RATE) / 8) * 8;
+  r = rng(303); const flip = Uint8Array.from({ length: N * blocks }, () => (r() < 0.5 ? 1 : 0));
+  let code; return { name, ...PHOTOS[name], W, H, nodes, place, reserved, spots, mate, tags, nodeAt, N, K, flip, bytes: blocks * (K / 8 - 4) - 2, code: () => (code ??= makeCode(N, K)) };
+}
+
 // data -> squares, 1 = dark
 export function makePage(l, data, tag) {
   const { W, H, N, K, blocks: BLOCKS, spots, flip, nodes: NODES, nodeAt, place: PLACE, bytes: PAGE_BYTES } = l;
@@ -48,10 +72,13 @@ export function makePage(l, data, tag) {
   for (let i = 0; i < NODES; i++) {
     const [x, y] = nodeAt(i);
     for (let b = -5; b <= 5; b++) for (let a = -5; a <= 5; a++) grid[(y + b) * W + x + a] = PLACE[i][(b + 5) * 11 + a + 5] > 0 ? 1 : 0;
-    TAG_RING.forEach(([a, b], k) => { grid[(y + b) * W + x + a] = TAGS[tag & 255][k] > 0 ? 1 : 0; });
+    (l.tags ?? TAG_RING).forEach(([a, b], k) => { grid[(y + b) * W + x + a] = TAGS[tag & 255][k] > 0 ? 1 : 0; });
   }
+  if (l.mate) for (let i = 0; i < W * H; i++) if (l.mate[i] > i) grid[l.mate[i]] = 1 - grid[i];
   return grid;
 }
+// Photos: what both squares of a pair say, put together
+export function pairUp(l, v) { const o = new Float32Array(v.length); for (let i = 0; i < v.length; i++) { const m = l.mate[i]; if (m > i) o[m] = -(o[i] = v[i] - v[m]); } return o; }
 // evidence per square (> 0 means dark) -> data, or null
 export const readPage = (l, dark) => { const p = { got: [] }; readBlocks(l, dark, p); return joined(l, p.got); };
 // The blocks a page is made of are decoded one by one, and those that work out are kept: got[b] = data of block b, and
@@ -61,10 +88,10 @@ export function readBlocks(l, dark, page, rounds = 100) {
   const { N, K, blocks: B, spots, flip } = l, per = K / 8 - 4, todo = []; for (let b = 0; b < B; b++) if (!page.got[b]) todo.push(b);
   const llrs = todo.map((b) => { const llr = new Float32Array(N); for (let i = 0, j = b; i < N; i++, j += B) { const v = dark[spots[j]]; llr[i] = flip[j] ? v : -v; } return llr; }), hint = new Float32Array(dark.length);
   decodeAll(l.code(), llrs, rounds, true).forEach(({ bits, hint: h }, k) => {
-    const b = todo[k]; for (let i = 0, j = b; i < N; i++, j += B) { const v = Math.max(-20, Math.min(20, h[i])); hint[spots[j]] = flip[j] ? v : -v; }
+    const b = todo[k]; for (let i = 0, j = b; i < N; i++, j += B) { const v = Math.max(-20, Math.min(20, h[i])); hint[spots[j]] = flip[j] ? v : -v; if (l.mate) hint[l.mate[spots[j]]] = -hint[spots[j]]; }
     if (!bits) return; const bytes = new Uint8Array(K / 8); for (let i = 0; i < K; i++) bytes[i >> 3] |= bits[i] << (7 - (i & 7));
     if (crc32(bytes.subarray(0, per)) !== new DataView(bytes.buffer).getUint32(per)) return;
-    page.got[b] = bytes.subarray(0, per); page.sure ??= new Int8Array(dark.length); for (let i = 0, j = b; i < N; i++, j += B) page.sure[spots[j]] = bits[i] ^ flip[j] ? 1 : -1;
+    page.got[b] = bytes.subarray(0, per); page.sure ??= new Int8Array(dark.length); for (let i = 0, j = b; i < N; i++, j += B) { const v = (page.sure[spots[j]] = bits[i] ^ flip[j] ? 1 : -1); if (l.mate) page.sure[l.mate[spots[j]]] = -v; }
   });
   return hint;
 }
